@@ -18,12 +18,12 @@ GitHub：[hy0713/ecommerce-order-system](https://github.com/hy0713/ecommerce-ord
                     库存回补
 ```
 
-当前仓库同时保留了单体版本和微服务版本，便于展示从单体到 Spring Cloud Alibaba 的演进过程：
+当前开发主线为 `shop-parent` 微服务版。单体自 2026-11-02 起冻结，保留源码用于展示从单体到 Spring Cloud Alibaba 的演进，不再同步新功能或修复：
 
 | 模块 | 作用 |
 | --- | --- |
 | `shop-parent` | 当前主要运行版本：Gateway、用户、商品、订单和公共模块 |
-| `src` | 单体版本/演进对照代码 |
+| `src`、根 `pom.xml` | 已冻结的单体历史版本，独立于当前主线 |
 | `shop-web` | Vue 3 管理后台与业务前端 |
 | `ecommerce-mini-program` | uni-app 微信小程序端 |
 | `ecommerce-agent-python` | FastAPI + RAG + Function Calling AI 客服 |
@@ -54,7 +54,7 @@ AI 客服：FastAPI :8000
 | --- | --- |
 | 后端 | Java 17、Spring Boot 2.7.18、Spring Cloud 2021.0.8、Spring Cloud Alibaba 2021.0.5.0 |
 | 微服务 | Spring Cloud Gateway、OpenFeign、LoadBalancer、Nacos、Sentinel |
-| 数据访问 | MyBatis-Plus、MySQL 8、Redis 6、Redisson |
+| 数据访问 | MyBatis-Plus、MySQL 8、Redis 6 |
 | 消息 | RabbitMQ 3.x、TTL、死信交换机、消费幂等、有限重试 |
 | 前端 | Vue 3、Vite、Pinia、Element Plus、Axios |
 | 小程序 | uni-app、Vue 3、Pinia、uView Plus |
@@ -64,8 +64,8 @@ AI 客服：FastAPI :8000
 
 ### 库存与并发
 
-- 库存操作使用 Redisson 分布式锁保护同一商品的并发入口。
-- 数据库扣减在事务内完成，通过行锁/条件更新和更新结果判断避免常见并发下的负库存与超卖。
+- 扣减库存使用数据库事务内的 `SELECT ... FOR UPDATE`，锁持续到提交或回滚；UPDATE 保留库存非负条件。
+- 回补使用数据库原子增量更新，不再引入 Redisson 锁；库存变化仍递增 `version`，供管理端编辑的乐观锁检测使用。
 - 下单涉及远程库存扣减和本地订单落库时，本地落库失败会记录库存补偿，补偿任务使用独立事务和行级抢占，避免重复回补。
 - 这套设计解决的是项目范围内的常见并发与重复请求问题，不宣称金融级 Exactly Once。
 
@@ -107,7 +107,7 @@ AI 客服：FastAPI :8000
 
 ### 一键启动演示环境
 
-`start-all.sh` 会启动 MySQL、Redis、RabbitMQ、Nacos，以及已经构建好的 Java 服务；前端和 AI 服务在依赖准备好后自动启动。
+`start-all.sh` 是唯一启动实现，旧路径 `scripts/start-all.sh` 仅转发。默认 `all` 模式会启动 MySQL、Redis、RabbitMQ、Nacos，以及已经构建好的 Java 服务；前端和 AI 服务在依赖准备好后自动启动。
 
 ```bash
 # 1. 构建微服务 JAR
@@ -139,6 +139,8 @@ bash start-all.sh
 export NACOS_HOME=/path/to/nacos-2.2.3
 bash start-all.sh
 ```
+
+启动模式：`bash start-all.sh all`（完整环境）、`micro`（Java 微服务）、`mono`（仅复现冻结单体）。停止也可使用 `bash start-all.sh stop`。
 
 停止服务：
 
@@ -178,15 +180,14 @@ bash stop-all.sh --with-docker
 ### 单元测试
 
 ```bash
-# 根目录单体模块
-mvn test
+# 当前微服务主线
+mvn -f shop-parent/pom.xml test
 
-# 微服务模块
-cd shop-parent
-mvn test
+# 前端公共请求与分页回归（无服务、无模型调用）
+node --experimental-vm-modules --test scripts/frontend-regression.cjs
 ```
 
-当前仓库基线中，根目录测试和 `shop-parent` 测试分别覆盖 15 和 33 个测试用例；实际数量以 Maven 当前输出为准。
+当前 Java 测试覆盖鉴权、地址并发、订单取消、库存补偿及商品库存/缓存。库存并发回归使用 H2 MySQL 模式执行真实 Mapper SQL 和 Spring 事务；它不替代真实 MySQL 的集成验收。实际用例数量以 Maven 输出为准。
 
 ### 需要运行服务的验证脚本
 
@@ -241,10 +242,8 @@ node shop-web/e2e-check.js
 - [微服务运行与设计说明](shop-parent/README.md)
 - [AI 客服说明](ecommerce-agent-python/README.md)
 - [微信小程序说明](ecommerce-mini-program/README.md)
-- [本地运行指南](本地运行指南.md)
-- [工程记录：功能与安全修复](工程记录_功能与安全修复.md)
-- [工程记录：审计与修复总览](工程记录_审计与修复总览.md)
-- [简历项目表述](简历_修订版.md)
+- [冻结单体说明](src/README.md)
+- [本次精简与验证记录](docs/refactoring-2026-11-02.md)
 
 ## License
 

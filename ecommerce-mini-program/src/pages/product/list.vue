@@ -15,14 +15,7 @@
     </view>
 
     <!-- 商品双列列表 -->
-    <view class="goods-grid" v-if="goods.length">
-      <view class="grid-col">
-        <goods-card v-for="g in leftCol" :key="g.id" :goods="g" />
-      </view>
-      <view class="grid-col">
-        <goods-card v-for="g in rightCol" :key="g.id" :goods="g" />
-      </view>
-    </view>
+    <goods-grid v-if="goods.length" :goods="goods" />
     <view class="empty" v-else-if="!loading">
       <u-empty :text="categoryName ? `「${categoryName}」暂无在售商品` : '暂无相关商品'" mode="list"></u-empty>
     </view>
@@ -31,20 +24,18 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { onLoad, onPullDownRefresh, onReachBottom } from '@dcloudio/uni-app'
 import request from '../../utils/request'
+import { usePagination } from '../../composables/usePagination'
 
 const categoryId = ref(null)
 const categoryName = ref('')
-const goods = ref([])
-const pageNum = ref(1)
-const pageSize = 10
-const loading = ref(false)
-const finished = ref(false)
 
-const leftCol = computed(() => goods.value.filter((_, i) => i % 2 === 0))
-const rightCol = computed(() => goods.value.filter((_, i) => i % 2 === 1))
+const pagination = usePagination((page) => request.get('/product/page', {
+  ...page, status: 1, ...(categoryId.value ? { categoryId: categoryId.value } : {})
+}))
+const { items: goods, loading, finished } = pagination
 
 onLoad(async (options) => {
   // 兼容老入口：外部若仍传 keyword，转到独立搜索页去执行，本页只负责分类浏览
@@ -74,29 +65,10 @@ function clearCategory() {
   loadGoods(true)
 }
 
-// 请求序号：用于丢弃「已被更新请求取代」的慢响应
-// （reset 分支不能被在途请求挡掉，否则切分类点了没反应）
-let reqSeq = 0
-
 async function loadGoods(reset) {
-  if (!reset && (loading.value || finished.value)) return
-  const seq = ++reqSeq
-  loading.value = true
   try {
-    const data = await request.get('/product/page', {
-      pageNum: reset ? 1 : pageNum.value,
-      pageSize,
-      status: 1,
-      ...(categoryId.value ? { categoryId: categoryId.value } : {})
-    })
-    if (seq !== reqSeq) return   // 已有更新的请求，丢弃本次结果
-    const records = data.records || []
-    goods.value = reset ? records : goods.value.concat(records)
-    pageNum.value = reset ? 2 : pageNum.value + 1
-    finished.value = records.length < pageSize
-  } catch (e) { /* 已提示 */ } finally {
-    if (seq === reqSeq) loading.value = false
-  }
+    await pagination.load(reset)
+  } catch (e) { /* 请求封装已提示 */ }
 }
 
 onPullDownRefresh(async () => {
@@ -146,14 +118,6 @@ onReachBottom(() => loadGoods(false))
   justify-content: center;
   width: 32rpx;
   height: 32rpx;
-}
-.goods-grid {
-  display: flex;
-  gap: $gap-sm;
-}
-.grid-col {
-  flex: 1;
-  min-width: 0;
 }
 .empty {
   padding: 100rpx 0;

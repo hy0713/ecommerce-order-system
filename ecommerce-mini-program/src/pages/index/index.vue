@@ -33,14 +33,7 @@
     <view class="section-title">
       <text>热门商品</text>
     </view>
-    <view class="goods-grid" v-if="goods.length">
-      <view class="grid-col">
-        <goods-card v-for="g in leftCol" :key="g.id" :goods="g" />
-      </view>
-      <view class="grid-col">
-        <goods-card v-for="g in rightCol" :key="g.id" :goods="g" />
-      </view>
-    </view>
+    <goods-grid v-if="goods.length" :goods="goods" />
     <view class="empty" v-else-if="!loading">
       <u-empty text="暂无商品" mode="list"></u-empty>
     </view>
@@ -48,22 +41,18 @@
   </view>
 </template>
 <script setup>
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { onLoad, onPullDownRefresh, onReachBottom } from '@dcloudio/uni-app'
 import request from '../../utils/request'
-import { formatPrice } from '../../utils/common'
+import { usePagination } from '../../composables/usePagination'
 
 const banners = ref([])
 const categories = ref([])
-const goods = ref([])
-const pageNum = ref(1)
-const pageSize = 10
-const loading = ref(false)
-const finished = ref(false)
 
-// 双列布局：奇数/偶数分列
-const leftCol = computed(() => goods.value.filter((_, i) => i % 2 === 0))
-const rightCol = computed(() => goods.value.filter((_, i) => i % 2 === 1))
+const pagination = usePagination((page) => request.get('/product/page', {
+  ...page, status: 1
+}))
+const { items: goods, loading, finished } = pagination
 
 onLoad(async () => {
   await Promise.all([loadCategories(), loadGoods(true)])
@@ -79,33 +68,16 @@ async function loadCategories() {
 
 // 上架商品分页
 async function loadGoods(reset) {
-  if (loading.value || (finished.value && !reset)) return
-  loading.value = true
   try {
-    const data = await request.get('/product/page', {
-      pageNum: reset ? 1 : pageNum.value,
-      pageSize,
-      status: 1
-    })
-    const records = data.records || []
-    if (reset) {
-      goods.value = records
-      pageNum.value = 2
-    } else {
-      goods.value = goods.value.concat(records)
-      pageNum.value++
-    }
-    // 轮播图取前 4 个有图标的商品
-    if (reset) {
+    const data = await pagination.load(reset)
+    if (reset && data) {
+      const records = data.records || []
       banners.value = records.filter((p) => p.icon).slice(0, 4).map((p) => ({ image: p.icon, id: p.id }))
       if (banners.value.length < 3) {
         banners.value = records.slice(0, 4).map((p) => ({ image: p.icon || '/static/placeholder.png', id: p.id }))
       }
     }
-    finished.value = records.length < pageSize
-  } catch (e) { /* 已提示 */ } finally {
-    loading.value = false
-  }
+  } catch (e) { /* 请求封装已提示 */ }
 }
 
 function onBannerClick(index) {
@@ -252,14 +224,6 @@ onReachBottom(() => loadGoods(false))
   height: 30rpx;
   border-radius: 4rpx;
   background: $brand-grad;
-}
-.goods-grid {
-  display: flex;
-  gap: $gap-sm;
-}
-.grid-col {
-  flex: 1;
-  min-width: 0;
 }
 .empty {
   padding: 80rpx 0;

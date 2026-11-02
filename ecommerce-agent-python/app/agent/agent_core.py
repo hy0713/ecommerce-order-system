@@ -11,6 +11,7 @@
 最外层兜底话术，保证任何情况下 HTTP 200 有回复。
 """
 import asyncio
+import json
 import logging
 from typing import Optional
 
@@ -20,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.prompt import (
     SYSTEM_PROMPT, build_history_block, build_knowledge_block,
-    build_user_input, serialize_tool_calls,
+    build_user_input,
 )
 from app.agent.rag.embedding_service import embedding_service
 from app.agent.rag.vector_store import hybrid_search
@@ -129,13 +130,11 @@ async def chat(db: AsyncSession, session_id: int, user_id: int,
     finally:
         ecom_token_ctx.reset(token)
 
-    if steps:
-        tool_calls_json = serialize_tool_calls(steps)
-        for action, _ in steps:
-            tool_calls.append(ToolCallInfo(tool=getattr(action, "tool", ""),
-                                           input=getattr(action, "tool_input", {})))
-    else:
-        tool_calls_json = None
+    tool_calls = [
+        ToolCallInfo(tool=getattr(action, "tool", ""), input=getattr(action, "tool_input", {}))
+        for action, _ in (steps or [])
+    ]
+    tool_calls_json = json.dumps([call.model_dump() for call in tool_calls], ensure_ascii=False) if tool_calls else None
 
     # 9a. Redis 上下文同步更新（失败仅记日志）
     await message_service.write_context(session_id, "user", content)

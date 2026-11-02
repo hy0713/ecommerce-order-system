@@ -57,14 +57,7 @@
         <text v-if="goods.length">找到 {{ total }} 件相关商品</text>
       </view>
 
-      <view class="goods-grid" v-if="goods.length">
-        <view class="grid-col">
-          <goods-card v-for="g in leftCol" :key="g.id" :goods="g" />
-        </view>
-        <view class="grid-col">
-          <goods-card v-for="g in rightCol" :key="g.id" :goods="g" />
-        </view>
-      </view>
+      <goods-grid v-if="goods.length" :goods="goods" />
 
       <view class="empty" v-else-if="!loading">
         <u-empty mode="search" :text="`没有找到「${searchedWord}」相关商品`"></u-empty>
@@ -80,9 +73,10 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { onLoad, onReachBottom } from '@dcloudio/uni-app'
 import request from '../../utils/request'
+import { usePagination } from '../../composables/usePagination'
 
 const HISTORY_KEY = 'searchHistory'
 const HISTORY_MAX = 10
@@ -95,15 +89,11 @@ const searched = ref(false)      // 是否已发起过搜索 —— 决定渲染
 const autoFocus = ref(false)
 const history = ref([])
 const hotWords = ref([...FALLBACK_HOT])
-const goods = ref([])
-const total = ref(0)
-const pageNum = ref(1)
-const pageSize = 10
-const loading = ref(false)
-const finished = ref(false)
 
-const leftCol = computed(() => goods.value.filter((_, i) => i % 2 === 0))
-const rightCol = computed(() => goods.value.filter((_, i) => i % 2 === 1))
+const pagination = usePagination((page) => request.get('/product/page', {
+  ...page, status: 1, keyword: searchedWord.value
+}))
+const { items: goods, total, loading, finished } = pagination
 
 onLoad(async (options) => {
   history.value = uni.getStorageSync(HISTORY_KEY) || []
@@ -173,30 +163,11 @@ function clearHistory() {
   })
 }
 
-// 请求序号：新搜索要能打断在途请求，否则「点了没反应」
-let reqSeq = 0
-
 async function loadGoods(reset) {
-  if (!reset && (loading.value || finished.value)) return
-  const seq = ++reqSeq
-  loading.value = true
   try {
-    const data = await request.get('/product/page', {
-      pageNum: reset ? 1 : pageNum.value,
-      pageSize,
-      status: 1,
-      keyword: searchedWord.value
-    })
-    if (seq !== reqSeq) return
-    searched.value = true
-    const records = data.records || []
-    goods.value = reset ? records : goods.value.concat(records)
-    total.value = Number(data.total || 0)
-    pageNum.value = reset ? 2 : pageNum.value + 1
-    finished.value = records.length < pageSize
-  } catch (e) { /* 已提示 */ } finally {
-    if (seq === reqSeq) loading.value = false
-  }
+    const data = await pagination.load(reset)
+    if (data) searched.value = true
+  } catch (e) { /* 请求封装已提示 */ }
 }
 
 onReachBottom(() => {
@@ -305,14 +276,6 @@ onReachBottom(() => {
   padding: 0 4rpx 20rpx;
   font-size: $fs-note;
   color: $text-3;
-}
-.goods-grid {
-  display: flex;
-  gap: $gap-sm;
-}
-.grid-col {
-  flex: 1;
-  min-width: 0;
 }
 .empty {
   padding: 100rpx 0 0;

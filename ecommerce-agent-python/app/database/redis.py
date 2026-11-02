@@ -23,7 +23,3 @@ sync_redis: redis_sync.Redis = redis_sync.Redis(
     password=_settings.redis_password or None, decode_responses=False,
 )
 # sync 检索结果转 str 用
-sync_redis_str: redis_sync.Redis = redis_sync.Redis(
-    host=_settings.redis_host, port=_settings.redis_port, db=_settings.redis_db,
-    password=_settings.redis_password or None, decode_responses=True,
-)

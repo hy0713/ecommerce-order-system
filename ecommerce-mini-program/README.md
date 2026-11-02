@@ -25,7 +25,7 @@ npm run build:mp-weixin          # 产物 dist/build/mp-weixin
 3. AppID 使用测试号即可；开发者工具需勾选「不校验合法域名」（已通过 `manifest.json` 的 `urlCheck: false` 声明）
 4. 登录使用演示账号 `admin / 123456`（与后端共用用户体系，管理后台同账号可见同数据）
 
-## 页面清单（12 页，规格 3.1-3.10）
+## 页面清单（14 页，规格 3.1-3.10）
 
 | 页面 | 路径 | 功能 |
 |---|---|---|
@@ -42,7 +42,7 @@ npm run build:mp-weixin          # 产物 dist/build/mp-weixin
 | 地址编辑 | /pages/address/edit | 新增 / 编辑地址表单校验 |
 | 个人中心 | /pages/mine/mine | 用户信息、订单入口、菜单、退出 |
 
-TabBar 4 入口：首页 / 分类 / 购物车 / 我的。
+另有独立搜索页 `/pages/search/search` 和客服页 `/pages/agent/agent`。TabBar 5 入口：首页 / 分类 / 客服 / 购物车 / 我的。
 
 ## 接口对接（全部复用后端现有 RESTful 接口，经网关）
 
@@ -58,6 +58,8 @@ TabBar 4 入口：首页 / 分类 / 购物车 / 我的。
 > 规格文档 3.x 中的示例路径（如 `/api/user/login`、`/api/product/list`）与后端实际接口不一致，按规格 1.1「接口路径与后端完全一致」要求，全部以实际后端为准，见上表。
 
 ## 核心设计
+
+- **公共实现**：普通/Agent 请求共用 `createClient`，保留各自超时与 401 策略；五个列表页共用 `usePagination`，四个商品页面共用 `goods-grid`。
 
 - **请求封装**（utils/request.js）：`uni.request` 二次封装，自动携带 `Authorization: Bearer {token}`；统一解析 `Result`（code=200 返回 data）；非 200 弹窗提示；401 清登录态跳登录页；支持 query 参数（`PUT /cart/select-all?selected=`）
 - **路由鉴权**：需登录页面（购物车 / 订单 / 地址 / 个人中心）在 `onLoad`/`onShow` 校验 token，未登录跳登录页；登录成功 `navigateBack` 回跳原页面
@@ -76,8 +78,8 @@ TabBar 4 入口：首页 / 分类 / 购物车 / 我的。
 ## 已知限制（演示版）
 
 1. **微信一键登录为演示**：后端无微信 openid 体系，演示按钮引导使用账号密码登录
-2. **购物车单选为演示实现**：后端仅提供「全选/取消全选」接口（`PUT /cart/select-all`），单商品勾选以全选状态模拟；下单结算范围 = 选中项，与后端一致
-3. **tabBar 无图标**：使用纯文字（微信支持），待提供设计资源后补充 `iconPath`
+2. **购物车支持单项勾选**：`PUT /cart/{id}/selected`，全选为 `PUT /cart/select-all`；下单结算范围为选中项。
+3. **tabBar 图标**：包内 PNG，由 `scripts/gen_tabbar_icons.py` 生成。
 4. **售后为占位**：后端无售后模块，订单详情「申请售后」为提示占位
 5. **图片资源**：商品无 icon 时展示本地占位图 `static/placeholder.png`
 6. **uView Plus 图标字体已本地化**：`setConfig` 覆盖 iconUrl 指向 `static/fonts/upicon.ttf`，不依赖阿里 CDN，离线可用
@@ -97,7 +99,7 @@ TabBar 4 入口：首页 / 分类 / 购物车 / 我的。
 ```
 ecommerce-mini-program/
 ├── src/                      # uni-app 源码（官方推荐结构）
-│   ├── pages/                # 12 个页面
+│   ├── pages/                # 14 个页面
 │   ├── components/           # goods-card 商品卡片（复用）
 │   ├── store/                # user.js 登录态 / cart.js 购物车
 │   ├── utils/                # request.js 请求封装 / common.js 工具

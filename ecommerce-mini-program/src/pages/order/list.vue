@@ -50,23 +50,21 @@
 import { ref } from 'vue'
 import { onLoad, onShow, onPullDownRefresh, onReachBottom } from '@dcloudio/uni-app'
 import request from '../../utils/request'
-import { formatPrice, ORDER_STATUS, checkLogin } from '../../utils/common'
+import { usePagination } from '../../composables/usePagination'
+import { formatPrice, checkLogin } from '../../utils/common'
 import { useCartStore } from '../../store/cart'
 
 const cartStore = useCartStore()
 // 状态 Tab（全部 / 待支付 / 已支付 / 已发货 / 已完成 / 已取消）
 const tabs = { '': '全部', 0: '待支付', 1: '已支付', 2: '已发货', 3: '已完成', 4: '已取消' }
 const activeStatus = ref('')
-const orders = ref([])
-const pageNum = ref(1)
-const pageSize = 10
-const loading = ref(false)
-const finished = ref(false)
+const pagination = usePagination((page) => request.get('/order/page', {
+  ...page, ...(activeStatus.value !== '' ? { orderStatus: activeStatus.value } : {})
+}))
+const { items: orders, loading, finished } = pagination
 
 // onLoad 之后紧跟的第一次 onShow 要跳过：否则首屏会重复请求，且 checkLogin 失败时连推两个登录页
 let skipNextShow = false
-// 请求序号：用于丢弃「已被更新请求取代」的慢响应
-let reqSeq = 0
 
 onLoad(async (options) => {
   skipNextShow = true
@@ -98,22 +96,9 @@ function switchTab(key) {
 }
 
 async function loadOrders(reset) {
-  // 翻页需要防重（否则重复追加）；reset（切 Tab / 下拉刷新）允许打断在途请求
-  if (!reset && (loading.value || finished.value)) return
-  const seq = ++reqSeq
-  loading.value = true
   try {
-    const params = { pageNum: reset ? 1 : pageNum.value, pageSize }
-    if (activeStatus.value !== '') params.orderStatus = activeStatus.value
-    const data = await request.get('/order/page', params)
-    if (seq !== reqSeq) return   // 已有更新的请求发出，丢弃本次结果
-    const records = data.records || []
-    orders.value = reset ? records : orders.value.concat(records)
-    pageNum.value = reset ? 2 : pageNum.value + 1
-    finished.value = records.length < pageSize
-  } catch (e) { /* 已提示 */ } finally {
-    if (seq === reqSeq) loading.value = false
-  }
+    await pagination.load(reset)
+  } catch (e) { /* 请求封装已提示 */ }
 }
 
 function totalQty(o) {

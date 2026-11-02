@@ -42,13 +42,6 @@ ecommerce:
     # 服务间调用令牌：未携带者视为绕过网关，直接 403。生产必须覆盖
     token: ${INTERNAL_TOKEN:}
 
-# Redisson 分布式锁连接配置
-redisson:
-  address: redis://${REDIS_HOST:localhost}:${REDIS_PORT:6379}
-  # 锁等待 3 秒，锁超时 30 秒（防死锁）
-  lock-wait-seconds: 3
-  lock-lease-seconds: 30
-
 knife4j:
   enable: true
 

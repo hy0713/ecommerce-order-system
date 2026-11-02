@@ -33,7 +33,7 @@ public interface ProductFeignClient {
     Result<List<ProductVO>> listByIds(@RequestParam("ids") String ids);
 
     /**
-     * 扣减库存（商品服务内：Redisson 锁 + 乐观锁，防超卖）
+     * 扣减库存（商品服务内：数据库行锁事务，防超卖）
      */
     @PostMapping("/api/internal/stock/deduct")
     Result<StockDeductResult> deductStock(@RequestBody StockDeductDTO dto);

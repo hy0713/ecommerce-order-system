@@ -2,13 +2,11 @@ package com.ecommerce.common.util;
 
 import cn.hutool.core.util.StrUtil;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -63,34 +61,16 @@ public class RedisUtil {
     }
 
     /**
-     * 读取缓存对象
+     * 解析已读取的缓存，避免同一次缓存命中再次 GET。
      */
-    public <T> T getObject(String key, Class<T> clazz) {
-        String json = get(key);
+    public <T> T readObject(String json, Class<T> clazz) {
         if (StrUtil.isBlank(json)) {
             return null;
         }
         try {
             return objectMapper.readValue(json, clazz);
         } catch (JsonProcessingException e) {
-            log.error("Redis 反序列化失败，key={}", key, e);
-            return null;
-        }
-    }
-
-    /**
-     * 读取缓存列表对象
-     */
-    public <T> List<T> getList(String key, Class<T> clazz) {
-        String json = get(key);
-        if (StrUtil.isBlank(json)) {
-            return null;
-        }
-        try {
-            JavaType type = objectMapper.getTypeFactory().constructCollectionType(List.class, clazz);
-            return objectMapper.readValue(json, type);
-        } catch (JsonProcessingException e) {
-            log.error("Redis 反序列化失败，key={}", key, e);
+            log.error("Redis 反序列化失败，类型={}", clazz.getSimpleName(), e);
             return null;
         }
     }
@@ -103,11 +83,4 @@ public class RedisUtil {
         return Boolean.TRUE.equals(stringRedisTemplate.hasKey(key));
     }
 
-    /**
-     * SETNX 语义：key 不存在时写入并返回 true，已存在返回 false（幂等标记用）
-     */
-    public boolean setIfAbsent(String key, String value, long timeout, TimeUnit unit) {
-        return Boolean.TRUE.equals(stringRedisTemplate.opsForValue()
-                .setIfAbsent(key, value, timeout, unit));
-    }
 }

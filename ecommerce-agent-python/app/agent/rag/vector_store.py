@@ -383,12 +383,3 @@ def _parse_results(res) -> list[dict]:
     except Exception as e:
         logger.warning("检索结果解析失败: %s", e)
     return hits
-
-
-def search_by_text(question_embedding: list[float], top_k: int = 3, min_score: float = 0.5,
-                   query_text: str = None) -> list[dict]:
-    """售后政策工具用的宽松检索（独立阈值）；给了 query_text 就走混合检索"""
-    if query_text:
-        return hybrid_search(query_text, question_embedding, top_k=top_k, min_score=min_score)
-    return search(question_embedding, top_k=top_k, min_score=min_score)
-

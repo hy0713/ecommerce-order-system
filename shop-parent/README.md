@@ -1,6 +1,6 @@
 # 轻量电商订单系统（阶段二：Spring Cloud Alibaba 微服务版）
 
-在阶段一单体基础上按规格 3.x 拆分为 4 服务微服务架构，位于 `shop-parent/` 多模块工程。根目录单体保留可独立运行。
+在阶段一单体基础上按规格 3.x 拆分为 4 服务微服务架构，位于 `shop-parent/` 多模块工程。根目录单体自 2026-11-02 起冻结，仅供历史复现；本目录为唯一持续维护的 Java 主线。
 
 ## 技术栈（版本严格锁定）
 
@@ -10,7 +10,6 @@
 | Spring Cloud Alibaba | 2021.0.5.0 | Nacos Discovery（客户端 2.2.1）、Sentinel 1.8.6 |
 | Nacos Server | 2.2.3 | 注册中心（本地 zip standalone，见下方启动） |
 | RabbitMQ | 3.x | 延迟消息用「TTL + 死信队列」实现（无需插件） |
-| Redisson | 3.20.0 | 库存扣减分布式锁（原生依赖，不接管 Spring Data Redis） |
 | MyBatis-Plus / MySQL / Redis / Knife4j | 同阶段一 | 4 服务共用 MySQL 实例，各操作自己的表 |
 
 ## 服务与端口
@@ -19,7 +18,7 @@
 |---|---|---|---|
 | shop-gateway | 8080 | 路由/鉴权/跨域/日志/Sentinel 限流 | - |
 | shop-user | 8081 | 登录注册、token 校验、地址管理 | user, user_address |
-| shop-product | 8082 | 商品/分类、库存扣减回补（Redisson 锁+乐观锁） | product_category, product_info |
+| shop-product | 8082 | 商品/分类、库存扣减回补（数据库行锁事务） | product_category, product_info |
 | shop-order | 8083 | 购物车、订单、超时自动取消（Feign 调用商品/用户服务） | shopping_cart, order_master, order_detail |
 
 ## 启动步骤
@@ -51,7 +50,7 @@ java -Duser.timezone=Asia/Shanghai -jar shop-gateway/target/shop-gateway-1.0.0.j
   - **内部接口一律置于 `/api/internal/` 前缀**（如库存扣减/回补），网关对该前缀直接返回 404 且不配置路由
   - **阻断绕过网关**：网关会剥离客户端伪造的 `X-User-Id`/`X-User-Role`/`X-Internal-Token` 后再写入认定值；业务服务侧校验 `X-Internal-Token`，缺失即 403，因此直连 8081/8082/8083 无法冒充身份
   - **角色控制**：JWT 携带角色声明，发货/完成/管理取消/经营统计/商品与分类写接口要求 ADMIN（`UserContext.requireAdmin()`，否则 403）
-- **分布式库存**：商品服务内「Redisson 锁（30s 租约）+ `SELECT ... FOR UPDATE` 行锁当前读」串行化扣减，UPDATE 再带 `stock >= ? AND version = ?` 兜底。**扣减/回补方法必须带 `@Transactional`**——否则 autocommit 下行锁语句结束即释放，「当前读」形同虚设。行锁有效时条件更新不会冲突，故不保留重试循环
+- **库存并发**：事务内 `SELECT ... FOR UPDATE` 当前读串行化同一商品的校验和扣减，锁持续到事务结束；UPDATE 保留 `stock >= ?`。回补用原子 `stock = stock + ?`。不再使用 Redisson，扣减 SQL 不再重复比较版本号；库存变化仍递增版本，管理端 `updateById` 继续使用 `@Version` 防止覆盖并发修改。
 - **订单状态流转**：一律条件更新 `UPDATE ... WHERE id=? AND order_status=?` 并校验受影响行数，由数据库决定唯一赢家。**禁止「先查状态再无条件 updateById」**——并发的「用户取消」与「超时取消」会同时通过校验导致库存被回补两次
 - **跨服务下单**：无强一致事务，采用失败补偿 —— 任一商品扣减失败或本地建单失败，已扣商品逐个回补。**回补失败不再只打日志**，而是写入 `stock_compensation` 表（唯一键 `(order_no, product_id, biz_type)` 保证幂等），由定时任务持续重试
 - **超时自动取消**：下单后发 RabbitMQ 消息进 TTL 队列（30 分钟），到期经死信队列消费取消 + Feign 回补；幂等由**状态条件更新**保证（不再依赖 Redis SETNX —— 历史实现把幂等键写在事务外，回滚后键仍存活会挡住兜底重试）；`@Scheduled` 30s 扫描兜底（分批 200 条）
@@ -69,7 +68,7 @@ java -Duser.timezone=Asia/Shanghai -jar shop-gateway/target/shop-gateway-1.0.0.j
 | Feign 超时 | 前缀是 `feign.client.config.*`（**不是** `spring.cloud.openfeign.*`，后者是 2022.0+ 才引入的，写在 2021.0.x 上会被静默忽略） |
 | 刻意不配 Feign 重试 | 库存扣减/回补非幂等，网络超时重试会造成重复扣减/回补；最终一致由补偿表保证 |
 
-## 验收结果（全部通过）
+## 历史验收记录（库存重构前）
 
 | 验收标准（规格 3.6） | 结果 |
 |---|---|
@@ -78,6 +77,8 @@ java -Duser.timezone=Asia/Shanghai -jar shop-gateway/target/shop-gateway-1.0.0.j
 | 分布式下单高并发无超卖无脏数据 | ✅ 20 并发×库存5 → 5 单成功、库存 0（`bash scripts/concurrency-test-ms.sh`） |
 | 订单超时自动取消、库存正确回补 | ✅ TTL 15s 验证：取消+回补；定时兜底：31 分钟脏数据自动取消且不重复回补 |
 | 网关限流返回统一错误码 | ✅ 12 并发下单 → 5 通过 7 个 429 |
+
+当前版本的自动化验证与未验证范围见 [精简记录](../docs/refactoring-2026-11-02.md)，历史结果不等于本次重新验收。
 
 ## 本机注意事项
 

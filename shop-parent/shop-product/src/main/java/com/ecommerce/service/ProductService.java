@@ -55,7 +55,7 @@ public interface ProductService {
     void delete(Long id);
 
     /**
-     * 扣减库存（Redisson 分布式锁 + 乐观锁双层保障，防超卖）
+     * 扣减库存（数据库行锁事务，防超卖）
      */
     StockDeductResult deductStock(StockDeductDTO dto);
 

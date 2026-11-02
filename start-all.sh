@@ -14,6 +14,13 @@ set -u
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 LOGS="$ROOT/logs"
 PIDS="$ROOT/logs/pids"
+MODE="${1:-all}"
+case "$MODE" in
+  stop) shift; exec bash "$ROOT/stop-all.sh" "$@" ;;
+  all|micro|mono) ;;
+  -h|--help) echo "用法：bash start-all.sh [all|micro|mono|stop]"; exit 0 ;;
+  *) echo "未知模式：$MODE（all / micro / mono（冻结单体）/ stop）"; exit 2 ;;
+esac
 mkdir -p "$LOGS" "$PIDS"
 
 # 本机存在 http_proxy，Windows 原生 curl 访问 localhost 会被代理拦成 502
@@ -98,7 +105,9 @@ echo "=========================================================="
 # ── 0. 前置检查 ────────────────────────────────────────────────
 step "0. 前置环境检查"
 command -v java >/dev/null 2>&1 && ok "Java: $(java -version 2>&1 | head -1 | cut -d'"' -f2)" || { err "未找到 java（需要 JDK 17）"; exit 1; }
-command -v node >/dev/null 2>&1 && ok "Node: $(node -v)" || { err "未找到 node（需要 18+）"; exit 1; }
+if [ "$MODE" = "all" ]; then
+  command -v node >/dev/null 2>&1 && ok "Node: $(node -v)" || { err "未找到 node（需要 18+）"; exit 1; }
+fi
 command -v docker >/dev/null 2>&1 && ok "Docker: $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo '守护进程未运行')" || { err "未找到 docker"; exit 1; }
 
 docker version --format '{{.Server.Version}}' >/dev/null 2>&1 || {
@@ -115,17 +124,19 @@ command -v "$COMPOSE_BIN" >/dev/null 2>&1 || COMPOSE_BIN="docker compose"
 ( cd "$ROOT/shop-parent" && $COMPOSE_BIN up -d ) >"$LOGS/compose.log" 2>&1 && ok "compose 启动完成" || { err "compose 启动失败，见 $LOGS/compose.log"; exit 1; }
 
 # Redis Stack（Agent 向量库，独立 6380 端口）
+if [ "$MODE" = "all" ]; then
 if docker ps -a --format '{{.Names}}' | grep -q '^redis-stack$'; then
   docker start redis-stack >/dev/null 2>&1 && ok "Redis Stack 已启动（6380）"
 else
   warn "未找到 redis-stack 容器；AI 客服的 RAG 能力将降级"
 fi
 
+fi
 step "等待中间件健康检查"
 wait_port 3306 "MySQL" 120 || exit 1
 wait_port 6379 "Redis" 60
 wait_port 5672 "RabbitMQ" 60
-[ -f "$AGENT_PY" ] && wait_port 6380 "Redis Stack" 60
+[ "$MODE" = "all" ] && [ -f "$AGENT_PY" ] && wait_port 6380 "Redis Stack" 60
 
 # ── 2. 数据库增量迁移（幂等，可重复执行）────────────────────────
 step "2. 数据库增量迁移"
@@ -137,32 +148,45 @@ else
 fi
 
 # ── 3. Nacos 注册中心 ─────────────────────────────────────────
-step "3. 启动 Nacos 注册中心"
-if netstat -ano 2>/dev/null | grep ":8848 " | grep -q LISTENING; then
-  ok "Nacos 已在运行"
-elif [ -f "$NACOS_HOME/target/nacos-server.jar" ]; then
-  start_bg nacos "$LOGS/nacos.log" "$NACOS_HOME" \
-    java $TZ_OPT -Dnacos.standalone=true -Xms512m -Xmx512m -jar target/nacos-server.jar
-  wait_http "http://127.0.0.1:8848/nacos/v1/console/health/readiness" "Nacos" "OK" 90 || exit 1
-else
-  err "未找到 Nacos：$NACOS_HOME/target/nacos-server.jar"
-  echo "     可通过环境变量 NACOS_HOME 指定路径后重跑：NACOS_HOME=/path/to/nacos-2.2.3 bash start-all.sh"
-  exit 1
+if [ "$MODE" != "mono" ]; then
+  step "3. 启动 Nacos 注册中心"
+  if netstat -ano 2>/dev/null | grep ":8848 " | grep -q LISTENING; then
+    ok "Nacos 已在运行"
+  elif [ -f "$NACOS_HOME/target/nacos-server.jar" ]; then
+    start_bg nacos "$LOGS/nacos.log" "$NACOS_HOME" \
+      java $TZ_OPT -Dnacos.standalone=true -Xms512m -Xmx512m -jar target/nacos-server.jar
+    wait_http "http://127.0.0.1:8848/nacos/v1/console/health/readiness" "Nacos" "OK" 90 || exit 1
+  else
+    err "未找到 Nacos：$NACOS_HOME/target/nacos-server.jar"
+    echo "     可通过环境变量 NACOS_HOME 指定路径后重跑：NACOS_HOME=/path/to/nacos-2.2.3 bash start-all.sh"
+    exit 1
+  fi
+
 fi
 
 # ── 4. 四个微服务 ─────────────────────────────────────────────
-step "4. 启动微服务"
+step "4. 启动 Java 服务"
+SERVICES=("shop-user:8081" "shop-product:8082" "shop-order:8083" "shop-gateway:8080")
+if [ "$MODE" = "mono" ]; then
+  warn "单体已冻结，仅供历史版本复现；当前前端与 AI 以微服务接口为准"
+  SERVICES=("monolith:8080")
+fi
 # 注意：单体（阶段一）与网关都监听 8080，二者不能同时运行
-for spec in "shop-user:8081" "shop-product:8082" "shop-order:8083" "shop-gateway:8080"; do
+for spec in "${SERVICES[@]}"; do
   name="${spec%%:*}"; port="${spec##*:}"
   if netstat -ano 2>/dev/null | grep ":$port " | grep -q LISTENING; then
     warn "$name 已在运行（$port）"
     continue
   fi
   jar="$ROOT/shop-parent/$name/target/$name-1.0.0.jar"
+  [ "$name" = "monolith" ] && jar="$ROOT/target/helpbydsv4.jar"
   if [ ! -f "$jar" ]; then
     err "$name 未构建：$jar"
-    echo "     请先执行：cd shop-parent && mvn clean package -DskipTests"
+    if [ "$name" = "monolith" ]; then
+      echo "     历史单体构建：在根目录执行 mvn package -DskipTests"
+    else
+      echo "     请先执行：mvn -f shop-parent/pom.xml package -DskipTests"
+    fi
     exit 1
   fi
   # 关键：-jar 的参数必须是 Windows 路径，Windows 版 java 认不了 MSYS 的 /e/xxx
@@ -171,49 +195,54 @@ for spec in "shop-user:8081" "shop-product:8082" "shop-order:8083" "shop-gateway
   ok "$name 启动中（$port）"
 done
 
-for spec in "shop-user:8081" "shop-product:8082" "shop-order:8083" "shop-gateway:8080"; do
+for spec in "${SERVICES[@]}"; do
   wait_port "${spec##*:}" "${spec%%:*}" 120
 done
 
-step "确认 Nacos 注册"
-sleep 5
-REGS=$(curl -s -m 5 --noproxy '*' "http://127.0.0.1:8848/nacos/v1/ns/service/list?pageNo=1&pageSize=20" 2>/dev/null)
-echo "     已注册服务：$REGS"
-echo "$REGS" | grep -q "shop-gateway" && ok "微服务注册完成" || warn "注册信息不完整，请检查各服务日志"
-
-# ── 5. AI 智能客服 ────────────────────────────────────────────
-step "5. 启动 AI 智能客服（Python）"
-if [ ! -f "$AGENT_PY" ]; then
-  warn "跳过：未找到 ecommerce-agent-python/.venv"
-  echo "     如需启动：cd ecommerce-agent-python && py -3.12 -m venv .venv && .venv/Scripts/pip install -r requirements.txt"
-elif netstat -ano 2>/dev/null | grep ":8000 " | grep -q LISTENING; then
-  ok "Agent 已在运行（8000）"
-else
-  start_bg agent "$LOGS/agent.log" "$ROOT/ecommerce-agent-python" \
-    "$(cygpath -w "$AGENT_PY")" -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-  # 只监听回环：Agent 的身份来自网关注入的 X-User-Id，必须经网关访问。
-  # 监听 0.0.0.0 会让同网段任何机器直接调用它（虽拿不到身份，但能白耗大模型额度）。
-  wait_http "http://127.0.0.1:8000/api/agent/health" "AI 客服" '"healthy":true' 120 || warn "Agent 未完全就绪，/health 可能显示部分依赖不可用"
+if [ "$MODE" != "mono" ]; then
+  step "确认 Nacos 注册"
+  sleep 5
+  REGS=$(curl -s -m 5 --noproxy '*' "http://127.0.0.1:8848/nacos/v1/ns/service/list?pageNo=1&pageSize=20" 2>/dev/null)
+  echo "     已注册服务：$REGS"
+  echo "$REGS" | grep -q "shop-gateway" && ok "微服务注册完成" || warn "注册信息不完整，请检查各服务日志"
 fi
 
-# ── 6. Vue 管理后台 ───────────────────────────────────────────
-step "6. 启动 Vue 管理后台"
-if netstat -ano 2>/dev/null | grep ":$WEB_PORT " | grep -q LISTENING; then
-  ok "管理后台已在运行（$WEB_PORT）"
-else
-  VITE_BIN="$ROOT/shop-web/node_modules/vite/bin/vite.js"
-  if [ -f "$VITE_BIN" ]; then
-    start_bg web "$LOGS/web.log" "$ROOT/shop-web" node node_modules/vite/bin/vite.js --port "$WEB_PORT"
-    wait_port "$WEB_PORT" "管理后台" 60
+# ── 5. AI 智能客服 ────────────────────────────────────────────
+if [ "$MODE" = "all" ]; then
+  step "5. 启动 AI 智能客服（Python）"
+  if [ ! -f "$AGENT_PY" ]; then
+    warn "跳过：未找到 ecommerce-agent-python/.venv"
+    echo "     如需启动：cd ecommerce-agent-python && py -3.12 -m venv .venv && .venv/Scripts/pip install -r requirements.txt"
+  elif netstat -ano 2>/dev/null | grep ":8000 " | grep -q LISTENING; then
+    ok "Agent 已在运行（8000）"
   else
-    warn "未找到 vite，跳过管理后台（先在 shop-web 执行 npm install）"
+    start_bg agent "$LOGS/agent.log" "$ROOT/ecommerce-agent-python" \
+      "$(cygpath -w "$AGENT_PY")" -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+    # 只监听回环：Agent 的身份来自网关注入的 X-User-Id，必须经网关访问。
+    # 监听 0.0.0.0 会让同网段任何机器直接调用它（虽拿不到身份，但能白耗大模型额度）。
+    wait_http "http://127.0.0.1:8000/api/agent/health" "AI 客服" '"healthy":true' 120 || warn "Agent 未完全就绪，/health 可能显示部分依赖不可用"
   fi
+
+  # ── 6. Vue 管理后台 ───────────────────────────────────────────
+  step "6. 启动 Vue 管理后台"
+  if netstat -ano 2>/dev/null | grep ":$WEB_PORT " | grep -q LISTENING; then
+    ok "管理后台已在运行（$WEB_PORT）"
+  else
+    VITE_BIN="$ROOT/shop-web/node_modules/vite/bin/vite.js"
+    if [ -f "$VITE_BIN" ]; then
+      start_bg web "$LOGS/web.log" "$ROOT/shop-web" node node_modules/vite/bin/vite.js --port "$WEB_PORT"
+      wait_port "$WEB_PORT" "管理后台" 60
+    else
+      warn "未找到 vite，跳过管理后台（先在 shop-web 执行 npm install）"
+    fi
+  fi
+
 fi
 
 # ── 汇总 ──────────────────────────────────────────────────────
 echo ""
 echo "=========================================================="
-echo " 启动完成"
+echo " 启动完成（模式：$MODE）"
 echo "=========================================================="
 cat <<EOF
   管理后台      http://localhost:$WEB_PORT        （用 localhost，不要用 127.0.0.1）
@@ -226,8 +255,6 @@ cat <<EOF
   演示账号      admin / 123456   （角色 ADMIN，可发货/完成/看统计）
 
   常用命令
-    bash scripts/smoke-test.sh              阶段一单体全链路
-    bash scripts/concurrency-test.sh        阶段一并发无超卖
     bash shop-parent/scripts/smoke-test-ms.sh       阶段二微服务全链路
     bash shop-parent/scripts/concurrency-test-ms.sh 阶段二并发无超卖
     cd ecommerce-agent-python && bash scripts/smoke_test.sh   AI 客服全链路
@@ -235,10 +262,5 @@ cat <<EOF
   停止       bash stop-all.sh
   日志目录   logs/
 
-  注意：阶段一单体与阶段二网关都占用 8080，不能同时启动。
-        启动单体请先执行 bash stop-all.sh，再执行下面这行（env -u 是为了清掉宿主注入的 SERVER__PORT，
-        否则 Spring Boot 会因环境变量优先级更高而抢用 7232 端口）：
-          env -u SERVER__PORT -u SERVER_PORT \\
-            JWT_SECRET="${JWT_SECRET:-local-dev-change-me-jwt-secret-please-override-in-production}" \\
-            java -jar target/helpbydsv4.jar
+  单体已冻结；历史复现可用 bash start-all.sh mono（不能与微服务同时运行）。
 EOF

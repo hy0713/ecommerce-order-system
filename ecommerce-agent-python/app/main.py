@@ -86,26 +86,21 @@ async def _ensure_schema() -> bool:
 
 
 async def _schema_retry_loop() -> None:
-    """后台持续重试建表，直到成功（数据库晚于服务启动的场景）"""
-    global _schema_ready
+    """后台重用启动期的幂等建表过程，成功后补种工具配置。"""
     from app.agent.tools import seed_tool_configs
-    from app.database.models import Base
-    from app.database.mysql import AsyncSessionLocal, engine
+    from app.database.mysql import AsyncSessionLocal
 
     while not _schema_ready:
         await asyncio.sleep(SCHEMA_BACKGROUND_INTERVAL_SECONDS)
-        if _schema_ready:
-            return
+        if not await _ensure_schema():
+            continue
+        logger.info("数据库已恢复，表结构就绪，服务转为正常模式")
         try:
-            async with engine.begin() as conn:
-                await conn.run_sync(Base.metadata.create_all)
-            _schema_ready = True
-            logger.info("数据库已恢复，表结构就绪，服务转为正常模式")
             async with AsyncSessionLocal() as db:
                 await seed_tool_configs(db)
             logger.info("工具配置种子补种完成")
         except Exception as e:
-            logger.warning("后台建表重试仍失败：%s", e)
+            logger.warning("工具配置种子写入失败：%s", e)
 
 
 def _spawn(coro) -> None:

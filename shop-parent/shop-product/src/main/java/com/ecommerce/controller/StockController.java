@@ -37,7 +37,7 @@ public class StockController {
         this.productService = productService;
     }
 
-    @Operation(summary = "扣减库存（分布式锁 + 乐观锁）")
+    @Operation(summary = "扣减库存（数据库行锁事务）")
     @PostMapping("/deduct")
     public Result<StockDeductResult> deductStock(@Validated @RequestBody StockDeductDTO dto) {
         return Result.success(productService.deductStock(dto));

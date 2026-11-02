@@ -13,14 +13,7 @@
 
     <!-- 右侧商品列表 -->
     <view class="right-goods">
-      <view class="goods-grid" v-if="goods.length">
-        <view class="grid-col">
-          <goods-card v-for="g in leftCol" :key="g.id" :goods="g" />
-        </view>
-        <view class="grid-col">
-          <goods-card v-for="g in rightCol" :key="g.id" :goods="g" />
-        </view>
-      </view>
+      <goods-grid v-if="goods.length" :goods="goods" />
       <view class="empty" v-else-if="!loading">
         <u-empty text="该分类暂无在售商品" mode="list"></u-empty>
       </view>
@@ -30,20 +23,18 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { onLoad, onReachBottom } from '@dcloudio/uni-app'
 import request from '../../utils/request'
+import { usePagination } from '../../composables/usePagination'
 
 const categories = ref([])
 const activeId = ref(null)
-const goods = ref([])
-const pageNum = ref(1)
-const pageSize = 10
-const loading = ref(false)
-const finished = ref(false)
 
-const leftCol = computed(() => goods.value.filter((_, i) => i % 2 === 0))
-const rightCol = computed(() => goods.value.filter((_, i) => i % 2 === 1))
+const pagination = usePagination((page) => request.get('/product/page', {
+  ...page, categoryId: activeId.value, status: 1
+}))
+const { items: goods, loading, finished } = pagination
 
 onLoad(async () => {
   try {
@@ -63,30 +54,11 @@ async function switchCategory(c) {
   await loadGoods(true)
 }
 
-// 请求序号：用于丢弃「已被更新请求取代」的慢响应
-let reqSeq = 0
-
 async function loadGoods(reset) {
   if (!activeId.value) return
-  if (!reset && (loading.value || finished.value)) return
-  const seq = ++reqSeq
-  const categoryId = activeId.value
-  loading.value = true
   try {
-    const data = await request.get('/product/page', {
-      pageNum: reset ? 1 : pageNum.value,
-      pageSize,
-      categoryId,
-      status: 1
-    })
-    if (seq !== reqSeq) return   // 分类已再次切换，丢弃本次结果
-    const records = data.records || []
-    goods.value = reset ? records : goods.value.concat(records)
-    pageNum.value = reset ? 2 : pageNum.value + 1
-    finished.value = records.length < pageSize
-  } catch (e) { /* 已提示 */ } finally {
-    if (seq === reqSeq) loading.value = false
-  }
+    await pagination.load(reset)
+  } catch (e) { /* 请求封装已提示 */ }
 }
 
 onReachBottom(() => loadGoods(false))
@@ -123,14 +95,6 @@ onReachBottom(() => loadGoods(false))
   background: $bg-page;
   height: 100%;
   overflow-y: auto;
-}
-.goods-grid {
-  display: flex;
-  gap: $gap-sm;
-}
-.grid-col {
-  flex: 1;
-  min-width: 0;
 }
 .empty {
   padding: 100rpx 0;

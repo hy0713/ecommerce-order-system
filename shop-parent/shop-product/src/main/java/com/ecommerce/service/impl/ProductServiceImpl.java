@@ -20,9 +20,6 @@ import com.ecommerce.mapper.ProductInfoMapper;
 import com.ecommerce.service.ProductService;
 import com.ecommerce.common.vo.ProductVO;
 import lombok.extern.slf4j.Slf4j;
-import org.redisson.api.RLock;
-import org.redisson.api.RedissonClient;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -45,22 +42,12 @@ public class ProductServiceImpl implements ProductService {
     private final ProductInfoMapper productInfoMapper;
     private final ProductCategoryMapper categoryMapper;
     private final RedisUtil redisUtil;
-    private final RedissonClient redissonClient;
-
-    @Value("${redisson.lock-wait-seconds}")
-    private long lockWaitSeconds;
-
-    @Value("${redisson.lock-lease-seconds}")
-    private long lockLeaseSeconds;
-
     public ProductServiceImpl(ProductInfoMapper productInfoMapper,
                               ProductCategoryMapper categoryMapper,
-                              RedisUtil redisUtil,
-                              RedissonClient redissonClient) {
+                              RedisUtil redisUtil) {
         this.productInfoMapper = productInfoMapper;
         this.categoryMapper = categoryMapper;
         this.redisUtil = redisUtil;
-        this.redissonClient = redissonClient;
     }
 
     @Override
@@ -101,7 +88,7 @@ public class ProductServiceImpl implements ProductService {
             if (CACHE_EMPTY.equals(cached)) {
                 return null;
             }
-            ProductVO vo = redisUtil.getObject(cacheKey, ProductVO.class);
+            ProductVO vo = redisUtil.readObject(cached, ProductVO.class);
             if (vo != null) {
                 return vo;
             }
@@ -191,86 +178,10 @@ public class ProductServiceImpl implements ProductService {
         clearCache(id);
     }
 
-    /**
-     * 扣减库存：「Redisson 分布式锁 + 数据库行锁/乐观锁」双层保障
-     *
-     * <p>必须开启事务：{@code selectByIdForUpdate} 的排他行锁只在事务内持续持有，
-     * 否则 autocommit 下语句结束即释放，「当前读」形同虚设（历史缺陷）。
-     */
+    /** 库存判断和扣减在同一个数据库行锁事务内完成。 */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public StockDeductResult deductStock(StockDeductDTO dto) {
-        String lockKey = "ecommerce:stock:lock:" + dto.getProductId();
-        RLock lock = redissonClient.getLock(lockKey);
-        boolean locked = false;
-        try {
-            locked = lock.tryLock(lockWaitSeconds, lockLeaseSeconds, TimeUnit.SECONDS);
-            if (!locked) {
-                log.warn("获取库存锁超时：productId={}", dto.getProductId());
-                return StockDeductResult.fail(ResultCode.ERROR.getCode(), "系统繁忙，请稍后重试");
-            }
-            return deductInLock(dto);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return StockDeductResult.fail(ResultCode.ERROR.getCode(), "系统繁忙，请稍后重试");
-        } finally {
-            if (locked && lock.isHeldByCurrentThread()) {
-                lock.unlock();
-            }
-        }
-    }
-
-    /**
-     * 回补库存（取消订单 / 超时取消 / 下单失败补偿），分布式锁内执行
-     */
-    @Override
-    @Transactional(rollbackFor = Exception.class)
-    public void restoreStock(Long productId, Integer quantity) {
-        if (productId == null || quantity == null || quantity <= 0) {
-            throw new BusinessException(ResultCode.PARAM_ERROR, "库存回补参数不合法");
-        }
-        String lockKey = "ecommerce:stock:lock:" + productId;
-        RLock lock = redissonClient.getLock(lockKey);
-        boolean locked = false;
-        try {
-            locked = lock.tryLock(lockWaitSeconds, lockLeaseSeconds, TimeUnit.SECONDS);
-            if (!locked) {
-                throw new BusinessException(ResultCode.ERROR, "获取库存锁超时");
-            }
-            ProductInfo product = productInfoMapper.selectById(productId);
-            if (product == null) {
-                // 商品已被删除时明确失败，便于订单服务记录补偿失败并重试
-                throw new BusinessException(ResultCode.PRODUCT_NOT_FOUND);
-            }
-            int rows = productInfoMapper.restoreStock(productId, quantity);
-            if (rows == 0) {
-                log.warn("库存回补未命中任何行：productId={}", productId);
-            }
-            // 回补后同步更新缓存，保证数据一致性
-            clearCache(productId);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new BusinessException(ResultCode.ERROR, "库存回补失败");
-        } finally {
-            if (locked && lock.isHeldByCurrentThread()) {
-                lock.unlock();
-            }
-        }
-    }
-
-    /**
-     * 锁内执行：商品校验 + 「当前读 + 条件更新」扣减。
-     *
-     * <p>并发正确性来自两个层面：
-     * <ol>
-     *   <li>{@code SELECT ... FOR UPDATE} 排他行锁（当前读，绕过 REPEATABLE READ 快照）
-     *       ——同一商品的「判断库存 → 扣减」被串行化，这是主要保障；</li>
-     *   <li>UPDATE 语句本身再带 {@code stock >= ? AND version = ?} 条件
-     *       ——数据库层兜底，即使行锁因异常场景失效也不会把库存扣成负数。</li>
-     * </ol>
-     * 二者叠加后条件更新不会再因版本冲突失败，故无需重试循环。
-     */
-    private StockDeductResult deductInLock(StockDeductDTO dto) {
         ProductInfo product = productInfoMapper.selectByIdForUpdate(dto.getProductId());
         if (product == null) {
             return StockDeductResult.fail(ResultCode.PRODUCT_NOT_FOUND.getCode(),
@@ -288,16 +199,27 @@ public class ProductServiceImpl implements ProductService {
             return StockDeductResult.fail(ResultCode.STOCK_NOT_ENOUGH.getCode(),
                     "商品【" + product.getName() + "】库存不足");
         }
-        int rows = productInfoMapper.deductStock(product.getId(), quantity, product.getVersion());
+        int rows = productInfoMapper.deductStock(product.getId(), quantity);
         if (rows == 0) {
-            // 正常路径不会走到：说明行锁未按预期生效，必须显式失败而不是返回成功
-            log.error("库存条件更新未生效（疑似锁失效）：productId={}, version={}",
-                    product.getId(), product.getVersion());
+            log.error("库存扣减未生效：productId={}", product.getId());
             return StockDeductResult.fail(ResultCode.STOCK_CONFLICT.getCode(),
                     ResultCode.STOCK_CONFLICT.getMessage());
         }
         clearCache(product.getId());
         return StockDeductResult.ok(product.getName(), product.getPrice());
+    }
+
+    /** UPDATE 本身持有行锁，回补无需额外 Redis 锁或预查询。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void restoreStock(Long productId, Integer quantity) {
+        if (productId == null || quantity == null || quantity <= 0) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "库存回补参数不合法");
+        }
+        if (productInfoMapper.restoreStock(productId, quantity) == 0) {
+            throw new BusinessException(ResultCode.PRODUCT_NOT_FOUND);
+        }
+        clearCache(productId);
     }
 
     private ProductInfo getById(Long id) {

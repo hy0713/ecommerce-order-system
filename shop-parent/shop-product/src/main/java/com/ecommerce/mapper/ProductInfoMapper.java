@@ -10,13 +10,12 @@ import org.apache.ibatis.annotations.Param;
 public interface ProductInfoMapper extends BaseMapper<ProductInfo> {
 
     /**
-     * 乐观锁扣减库存：库存充足且版本号匹配才扣减
+     * 行锁事务内扣减库存，同时递增管理端编辑使用的版本号。
      *
-     * @return 受影响行数，0 表示扣减失败（库存不足或版本不匹配）
+     * @return 受影响行数，0 表示商品不存在或库存不足
      */
     int deductStock(@Param("productId") Long productId,
-                    @Param("quantity") Integer quantity,
-                    @Param("version") Integer version);
+                    @Param("quantity") Integer quantity);
 
     /**
      * 回补库存（取消订单），同时自增版本号
@@ -24,8 +23,7 @@ public interface ProductInfoMapper extends BaseMapper<ProductInfo> {
     int restoreStock(@Param("productId") Long productId, @Param("quantity") Integer quantity);
 
     /**
-     * 当前读（行锁）查询商品：事务内重读时绕过 REPEATABLE READ 快照，
-     * 保证乐观锁重试拿到最新版本号
+     * 当前读并锁住商品行，锁持续到事务提交或回滚。
      */
     ProductInfo selectByIdForUpdate(@Param("id") Long id);
 }

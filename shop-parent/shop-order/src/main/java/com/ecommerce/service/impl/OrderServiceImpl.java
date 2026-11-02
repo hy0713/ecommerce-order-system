@@ -113,7 +113,7 @@ public class OrderServiceImpl implements OrderService {
             throw new BusinessException(ResultCode.CART_EMPTY);
         }
 
-        // 3. 逐个 Feign 扣减库存（商品服务内 Redisson 锁 + 行锁/乐观锁），失败触发补偿
+        // 3. 逐个 Feign 扣减库存（商品服务内数据库行锁事务），失败触发补偿
         List<OrderItemSnapshot> snapshots = new ArrayList<>();
         BigDecimal totalAmount = BigDecimal.ZERO;
         OrderMaster orderMaster = new OrderMaster();
@@ -185,15 +185,7 @@ public class OrderServiceImpl implements OrderService {
     @Transactional(rollbackFor = Exception.class)
     public OrderVO cancel(Long userId, Long orderId) {
         OrderMaster order = getOwnedOrder(userId, orderId);
-        checkStatus(order, OrderStatusEnum.WAIT_PAY);
-        if (!transitionStatus(orderId, OrderStatusEnum.WAIT_PAY, OrderStatusEnum.CANCELED)) {
-            // 并发下已被其他请求（用户取消 / 超时取消）抢先处理，避免重复回补
-            throw new BusinessException(ResultCode.ORDER_CONCURRENT_MODIFY);
-        }
-        order.setOrderStatus(OrderStatusEnum.CANCELED.getCode());
-        // 状态已提交后再回补，回补失败登记补偿流水，不阻塞取消结果
-        runAfterCommit(() -> restoreOrderStock(order.getOrderNo(), StockCompensation.BIZ_ORDER_CANCEL));
-        return toOrderVO(order, null);
+        return cancelOrder(order);
     }
 
     @Override
@@ -251,11 +243,17 @@ public class OrderServiceImpl implements OrderService {
     @Transactional(rollbackFor = Exception.class)
     public OrderVO adminCancel(Long orderId) {
         OrderMaster order = getById(orderId);
+        return cancelOrder(order);
+    }
+
+    private OrderVO cancelOrder(OrderMaster order) {
         checkStatus(order, OrderStatusEnum.WAIT_PAY);
-        if (!transitionStatus(orderId, OrderStatusEnum.WAIT_PAY, OrderStatusEnum.CANCELED)) {
+        if (!transitionStatus(order.getId(), OrderStatusEnum.WAIT_PAY, OrderStatusEnum.CANCELED)) {
+            // 并发下已被其他请求（用户取消 / 超时取消）抢先处理，避免重复回补
             throw new BusinessException(ResultCode.ORDER_CONCURRENT_MODIFY);
         }
         order.setOrderStatus(OrderStatusEnum.CANCELED.getCode());
+        // 状态已提交后再回补，回补失败登记补偿流水，不阻塞取消结果
         runAfterCommit(() -> restoreOrderStock(order.getOrderNo(), StockCompensation.BIZ_ORDER_CANCEL));
         return toOrderVO(order, null);
     }

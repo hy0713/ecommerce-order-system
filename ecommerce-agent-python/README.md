@@ -69,7 +69,7 @@ curl http://localhost:8000/api/agent/health
   工具内部 catch-all 返回友好文案 → 对话永不中断；最外层兜底话术
 - **RAG（混合检索）**：上传文档 → MQ 异步解析分块（500/100 递归字符）→ fastembed 向量化 → RediSearch
   （idx:agent_knowledge，COSINE；另有 tokens 字段供 BM25）→ **BM25 关键词路 + 向量路 → RRF 融合
-  （score = Σ 1/(k+rank)，k=60）→ 向量路保留相似度阈值 0.7 → 按文档去重取 Top3**。
+  （score = Σ 1/(k+rank)，k=60）→ 向量路保留相似度阈值 0.5 → 按文档去重取 Top3**。
   加关键词路的原因：型号/订单号/政策编号这类**精确匹配型**查询，向量召回经常漏
   （`iPhone 15` 与 `iPhone 15 Pro` 向量几乎重合）；中文分词用自建 bigram
   （RediSearch 默认分词会把连续中文切成一个超长 token）。可用 `rag_hybrid_enabled=false` 回退纯向量。
@@ -117,6 +117,9 @@ curl http://localhost:8000/api/agent/health
 | pika 生产者 | `queue.Queue.get(timeout)` 空队列抛 Empty 被误判连接故障死循环重连 | 捕获 queue.Empty 视为空闲继续 |
 
 ## 验收
+
+离线回归（不调用模型）：`python scripts/test_hybrid_retrieval.py`、`python scripts/test_agent_identity.py`、`python scripts/test_refactor.py`。
+
 
 ```bash
 bash scripts/smoke_test.sh   # 会话→对话→RAG→工具→清理 全链路

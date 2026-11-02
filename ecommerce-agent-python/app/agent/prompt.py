@@ -1,5 +1,4 @@
 """系统 Prompt 模板与上下文拼装"""
-import json
 
 # 系统指令：角色定位 + 工具规则 + 知识引用规则 + 输出约束
 SYSTEM_PROMPT = """你是「轻量电商」的智能客服助手，一名专业、耐心、严谨的电商客服。
@@ -64,11 +63,3 @@ def build_user_input(question: str, knowledge_block: str = "", history_block: st
         sections.append(f"【对话历史】\n{history_block}")
     sections.append(f"【当前问题】\n{question}")
     return "\n\n".join(sections)
-
-
-def serialize_tool_calls(steps) -> str | None:
-    """AgentExecutor intermediate_steps → tool_calls JSON 字符串"""
-    calls = []
-    for action, _ in (steps or []):
-        calls.append({"tool": getattr(action, "tool", ""), "input": getattr(action, "tool_input", {})})
-    return json.dumps(calls, ensure_ascii=False) if calls else None
