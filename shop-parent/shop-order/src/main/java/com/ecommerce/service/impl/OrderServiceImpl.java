@@ -1,6 +1,7 @@
 package com.ecommerce.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
+import cn.hutool.crypto.digest.DigestUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -22,8 +23,10 @@ import com.ecommerce.common.result.ResultCode;
 import com.ecommerce.common.util.SnowflakeUtil;
 import com.ecommerce.common.vo.OrderItemVO;
 import com.ecommerce.common.vo.OrderVO;
+import com.ecommerce.common.vo.OrderTrendPoint;
 import com.ecommerce.config.RabbitMQConfig;
 import com.ecommerce.mapper.OrderDetailMapper;
+import com.ecommerce.mapper.CheckoutRequestMapper;
 import com.ecommerce.mapper.OrderMasterMapper;
 import com.ecommerce.mapper.ShoppingCartMapper;
 import com.ecommerce.service.CartService;
@@ -39,6 +42,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -62,6 +66,7 @@ import java.util.stream.Collectors;
 public class OrderServiceImpl implements OrderService {
 
     private final OrderMasterMapper orderMasterMapper;
+    private final CheckoutRequestMapper checkoutRequests;
     private final OrderDetailMapper orderDetailMapper;
     private final ShoppingCartMapper cartMapper;
     private final CartService cartService;
@@ -80,8 +85,10 @@ public class OrderServiceImpl implements OrderService {
                             ProductFeignClient productFeignClient,
                             UserFeignClient userFeignClient,
                             RabbitTemplate rabbitTemplate,
-                            StockCompensationService compensationService) {
+                            StockCompensationService compensationService,
+                            CheckoutRequestMapper checkoutRequests) {
         this.orderMasterMapper = orderMasterMapper;
+        this.checkoutRequests = checkoutRequests;
         this.orderDetailMapper = orderDetailMapper;
         this.cartMapper = cartMapper;
         this.cartService = cartService;
@@ -99,6 +106,17 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public OrderVO create(Long userId, OrderCreateDTO orderCreateDTO) {
+        String fingerprint = DigestUtil.sha256Hex(orderCreateDTO.getAddressId() + "|"
+                + orderCreateDTO.getBuyNowProductId() + "|" + orderCreateDTO.getBuyNowQuantity());
+        checkoutRequests.reserve(userId, orderCreateDTO.getRequestId(), fingerprint);
+        CheckoutRequestMapper.CheckoutRequest checkout = checkoutRequests.lock(userId, orderCreateDTO.getRequestId());
+        if (!fingerprint.equals(checkout.getRequestHash())) {
+            throw new BusinessException(ResultCode.DATA_CONFLICT, "结算请求号已用于其他购买内容");
+        }
+        if (checkout.getOrderId() != null) {
+            return detail(userId, checkout.getOrderId());
+        }
+
         // 0. 先生成订单号：补偿流水需要可追溯的订单号，故提前生成
         String orderNo = SnowflakeUtil.nextIdStr();
 
@@ -108,7 +126,17 @@ public class OrderServiceImpl implements OrderService {
         UserAddress address = addressResult.getData();
 
         // 2. 校验购物车选中商品非空
-        List<ShoppingCart> selectedItems = cartService.listSelected(userId);
+        boolean buyNow = orderCreateDTO.getBuyNowProductId() != null;
+        List<ShoppingCart> selectedItems;
+        if (buyNow) {
+            ShoppingCart item = new ShoppingCart();
+            item.setProductId(orderCreateDTO.getBuyNowProductId());
+            item.setQuantity(orderCreateDTO.getBuyNowQuantity());
+            selectedItems = List.of(item);
+        } else {
+            // 当前读锁住这批购物车；即使换一个请求号并发结算，也不能重复消费。
+            selectedItems = cartService.listSelected(userId);
+        }
         if (selectedItems.isEmpty()) {
             throw new BusinessException(ResultCode.CART_EMPTY);
         }
@@ -119,7 +147,7 @@ public class OrderServiceImpl implements OrderService {
         OrderMaster orderMaster = new OrderMaster();
         try {
             for (ShoppingCart item : selectedItems) {
-                StockDeductResult deduct = deductStock(item);
+                StockDeductResult deduct = deductStock(orderNo, item);
                 snapshots.add(new OrderItemSnapshot(item.getProductId(), deduct.getProductName(),
                         deduct.getPrice(), item.getQuantity()));
                 totalAmount = totalAmount.add(deduct.getPrice().multiply(BigDecimal.valueOf(item.getQuantity())));
@@ -145,11 +173,13 @@ public class OrderServiceImpl implements OrderService {
                 orderDetailMapper.insert(detail);
             }
 
-            // 清空购物车中已结算的选中商品（限定 user_id，避免越权删除他人购物车）
-            List<Long> cartItemIds = selectedItems.stream().map(ShoppingCart::getId).collect(Collectors.toList());
-            cartMapper.delete(new LambdaQueryWrapper<ShoppingCart>()
-                    .eq(ShoppingCart::getUserId, userId)
-                    .in(ShoppingCart::getId, cartItemIds));
+            if (!buyNow) {
+                List<Long> cartItemIds = selectedItems.stream().map(ShoppingCart::getId).collect(Collectors.toList());
+                cartMapper.delete(new LambdaQueryWrapper<ShoppingCart>()
+                        .eq(ShoppingCart::getUserId, userId)
+                        .in(ShoppingCart::getId, cartItemIds));
+            }
+            checkoutRequests.complete(userId, orderCreateDTO.getRequestId(), orderMaster.getId());
 
             // 6. 事务提交后发送延迟消息：订单超时自动取消
             runAfterCommit(() -> sendDelayCancelMessage(orderNo));
@@ -305,6 +335,23 @@ public class OrderServiceImpl implements OrderService {
                 .select("IFNULL(SUM(total_amount), 0)")
                 .ne("order_status", canceled)
                 .ge("create_time", todayStart)));
+        LocalDate firstDay = LocalDate.now().minusDays(29);
+        Map<LocalDate, BigDecimal> amounts = orderMasterMapper.salesTrend(firstDay.atStartOfDay()).stream()
+                .collect(Collectors.toMap(OrderTrendPoint::getSaleDay,
+                        OrderTrendPoint::getAmount));
+        List<Map<String, Object>> trend = new ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            LocalDate day = firstDay.plusDays(i);
+            Map<String, Object> point = new HashMap<>();
+            point.put("date", day.toString());
+            point.put("amount", amounts.getOrDefault(day, BigDecimal.ZERO));
+            trend.add(point);
+        }
+        Map<Integer, Long> statusCounts = orderMasterMapper.statusCounts().stream()
+                .collect(Collectors.toMap(OrderMasterMapper.StatusCount::getOrderStatus,
+                        OrderMasterMapper.StatusCount::getOrderCount));
+        result.put("trend", trend);
+        result.put("statusCounts", statusCounts);
         result.put("pendingCompensations", compensationService.pendingCount());
         return result;
     }
@@ -357,8 +404,9 @@ public class OrderServiceImpl implements OrderService {
     /**
      * Feign 扣减库存，校验返回结果
      */
-    private StockDeductResult deductStock(ShoppingCart item) {
+    private StockDeductResult deductStock(String orderNo, ShoppingCart item) {
         StockDeductDTO dto = new StockDeductDTO();
+        dto.setOperationId("DEDUCT:" + orderNo + ":" + item.getProductId());
         dto.setProductId(item.getProductId());
         dto.setQuantity(item.getQuantity());
         Result<StockDeductResult> result = productFeignClient.deductStock(dto);

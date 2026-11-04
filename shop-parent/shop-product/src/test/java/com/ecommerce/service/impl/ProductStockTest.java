@@ -40,8 +40,10 @@ import static org.mockito.Mockito.*;
 class ProductStockTest {
     private JdbcTemplate jdbc;
     private Connection database;
+    private DriverManagerDataSource dataSource;
     private ProductInfoMapper mapper;
     private RedisUtil redis;
+    private com.ecommerce.mapper.StockOperationMapper operations;
     private ProductService first;
     private ProductService second;
 
@@ -49,13 +51,17 @@ class ProductStockTest {
     void setUp() throws Exception {
         var ds = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
                 + ";MODE=MySQL;LOCK_TIMEOUT=10000", "sa", "");
+        dataSource = ds;
         database = ds.getConnection();
         jdbc = new JdbcTemplate(ds);
         jdbc.execute("CREATE TABLE product_info (id BIGINT PRIMARY KEY, category_id BIGINT, name VARCHAR(128),"
                 + "price DECIMAL(10,2), stock INT, description VARCHAR(1000), icon VARCHAR(255), status INT,"
                 + "version INT, create_time TIMESTAMP, update_time TIMESTAMP)");
         jdbc.update("INSERT INTO product_info (id, name, price, stock, status, version) VALUES (1,'test',10,5,1,0)");
+        jdbc.execute("CREATE TABLE stock_operation (operation_id VARCHAR(100) PRIMARY KEY, product_id BIGINT NOT NULL,"
+                + "quantity INT NOT NULL, operation_type VARCHAR(16) NOT NULL, product_name VARCHAR(128), price DECIMAL(10,2))");
         var configuration = new MybatisConfiguration();
+        configuration.addMapper(com.ecommerce.mapper.StockOperationMapper.class);
         configuration.setMapUnderscoreToCamelCase(true);
         var plugins = new MybatisPlusInterceptor();
         plugins.addInnerInterceptor(new OptimisticLockerInnerInterceptor());
@@ -64,7 +70,9 @@ class ProductStockTest {
         factory.setDataSource(ds);
         factory.setConfiguration(configuration);
         factory.setMapperLocations(new ClassPathResource("mapper/ProductInfoMapper.xml"));
-        mapper = new SqlSessionTemplate(factory.getObject()).getMapper(ProductInfoMapper.class);
+        var session = new SqlSessionTemplate(factory.getObject());
+        mapper = session.getMapper(ProductInfoMapper.class);
+        operations = session.getMapper(com.ecommerce.mapper.StockOperationMapper.class);
         redis = mock(RedisUtil.class);
         var transactions = new DataSourceTransactionManager(ds);
         first = service(transactions);
@@ -72,7 +80,7 @@ class ProductStockTest {
     }
 
     private ProductService service(DataSourceTransactionManager transactions) {
-        var target = new ProductServiceImpl(mapper, mock(ProductCategoryMapper.class), redis);
+        var target = new ProductServiceImpl(mapper, mock(ProductCategoryMapper.class), redis, operations);
         var proxy = new ProxyFactory(target);
         proxy.addAdvice(new TransactionInterceptor(transactions, new AnnotationTransactionAttributeSource()));
         return (ProductService) proxy.getProxy();
@@ -117,7 +125,7 @@ class ProductStockTest {
         var executor = Executors.newFixedThreadPool(8);
         try {
             List<Future<?>> calls = new ArrayList<>();
-            for (int i = 0; i < 20; i++) calls.add(executor.submit(() -> first.restoreStock(1L, 1)));
+            for (int i = 0; i < 20; i++) calls.add(executor.submit(() -> first.restoreStock(restore(UUID.randomUUID().toString(), 1L, 1))));
             for (var call : calls) call.get(15, TimeUnit.SECONDS);
             assertEquals(25, value("stock"));
             assertEquals(20, value("version"));
@@ -137,17 +145,78 @@ class ProductStockTest {
     }
 
     @Test
-    void cacheFailureRollsBackDeduction() {
+    void cacheFailureAfterCommitDoesNotUndoDeduction() {
         doThrow(new IllegalStateException("redis unavailable")).when(redis).delete(anyString());
-        assertThrows(IllegalStateException.class, () -> first.deductStock(request()));
-        assertEquals(5, value("stock"));
-        assertEquals(0, value("version"));
+        assertTrue(first.deductStock(request()).isSuccess());
+        assertEquals(4, value("stock"));
+        assertEquals(1, value("version"));
     }
 
     @Test
     void missingProductRestoreFails() {
-        assertThrows(BusinessException.class, () -> first.restoreStock(999L, 1));
+        assertThrows(BusinessException.class, () -> first.restoreStock(restore("missing", 999L, 1)));
         verifyNoInteractions(redis);
+    }
+
+    @Test
+    void replayDeductionReturnsOriginalSnapshotWithoutDeductingAgain() {
+        var dto = request();
+        assertEquals("test", first.deductStock(dto).getProductName());
+        jdbc.update("UPDATE product_info SET name='changed', price=99, status=0 WHERE id=1");
+        var replay = second.deductStock(dto);
+        assertTrue(replay.isSuccess());
+        assertEquals("test", replay.getProductName());
+        assertEquals(0, java.math.BigDecimal.TEN.compareTo(replay.getPrice()));
+        assertEquals(4, value("stock"));
+        dto.setQuantity(2);
+        assertThrows(BusinessException.class, () -> second.deductStock(dto));
+        assertEquals(4, value("stock"));
+    }
+
+    @Test
+    void concurrentSameRestoreIsAppliedOnce() throws Exception {
+        var pool = Executors.newFixedThreadPool(8);
+        try {
+            List<Future<?>> calls = new ArrayList<>();
+            for (int i = 0; i < 20; i++) calls.add(pool.submit(() -> first.restoreStock(restore("lost-response", 1L, 2))));
+            for (var call : calls) call.get(15, TimeUnit.SECONDS);
+            assertEquals(7, value("stock"));
+            assertEquals(1, value("version"));
+            assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM stock_operation", Integer.class));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void ledgerFailureRollsBackStockAndDoesNotEvictCache() {
+        jdbc.execute("ALTER TABLE stock_operation ADD CONSTRAINT reject_all CHECK (quantity < 0)");
+        assertThrows(RuntimeException.class, () -> first.deductStock(request()));
+        assertEquals(5, value("stock"));
+        verifyNoInteractions(redis);
+    }
+
+    @Test
+    void cacheEvictionObservesCommittedDatabaseState() {
+        doAnswer(call -> {
+            // 绕过 Spring 绑定连接，提交后新连接必须已经读到最新库存。
+            try (var connection = dataSource.getConnection(); var statement = connection.createStatement();
+                 var result = statement.executeQuery("SELECT stock FROM product_info WHERE id=1")) {
+                assertTrue(result.next());
+                assertEquals(4, result.getInt(1));
+            }
+            return true;
+        }).when(redis).delete(anyString());
+        assertTrue(first.deductStock(request()).isSuccess());
+        verify(redis).delete(anyString());
+    }
+
+    private com.ecommerce.common.feign.StockRestoreDTO restore(String id, Long product, int quantity) {
+        var dto = new com.ecommerce.common.feign.StockRestoreDTO();
+        dto.setOperationId(id);
+        dto.setProductId(product);
+        dto.setQuantity(quantity);
+        return dto;
     }
 
     private int value(String column) {
@@ -156,6 +225,7 @@ class ProductStockTest {
 
     private StockDeductDTO request() {
         var dto = new StockDeductDTO();
+        dto.setOperationId(UUID.randomUUID().toString());
         dto.setProductId(1L);
         dto.setQuantity(1);
         return dto;

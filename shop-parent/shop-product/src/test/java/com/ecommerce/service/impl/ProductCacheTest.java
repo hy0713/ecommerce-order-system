@@ -21,7 +21,7 @@ class ProductCacheTest {
         when(values.get(anyString())).thenReturn("{\"id\":\"1\",\"name\":\"cached\"}");
         var products = mock(ProductInfoMapper.class);
         var categories = mock(ProductCategoryMapper.class);
-        var service = new ProductServiceImpl(products, categories, new RedisUtil(template, new ObjectMapper()));
+        var service = new ProductServiceImpl(products, categories, new RedisUtil(template, new ObjectMapper()), mock(com.ecommerce.mapper.StockOperationMapper.class));
         assertEquals("cached", service.detail(1L).getName());
         verify(values, times(1)).get("ecommerce:product:detail:1");
         verifyNoInteractions(products, categories);

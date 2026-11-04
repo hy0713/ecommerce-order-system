@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.dto.ProductDTO;
 import com.ecommerce.common.dto.ProductQueryDTO;
 import com.ecommerce.common.feign.StockDeductDTO;
+import com.ecommerce.common.feign.StockRestoreDTO;
 import com.ecommerce.common.feign.StockDeductResult;
 import com.ecommerce.common.vo.ProductVO;
 
@@ -62,5 +63,5 @@ public interface ProductService {
     /**
      * 回补库存（取消订单 / 超时取消 / 下单失败补偿）
      */
-    void restoreStock(Long productId, Integer quantity);
+    void restoreStock(StockRestoreDTO dto);
 }

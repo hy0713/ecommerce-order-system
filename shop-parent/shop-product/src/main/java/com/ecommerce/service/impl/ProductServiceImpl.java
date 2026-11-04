@@ -9,6 +9,8 @@ import com.ecommerce.common.dto.ProductDTO;
 import com.ecommerce.common.dto.ProductQueryDTO;
 import com.ecommerce.common.entity.ProductCategory;
 import com.ecommerce.common.entity.ProductInfo;
+import com.ecommerce.common.entity.StockOperation;
+import com.ecommerce.common.feign.StockRestoreDTO;
 import com.ecommerce.common.enums.ProductStatusEnum;
 import com.ecommerce.common.exception.BusinessException;
 import com.ecommerce.common.feign.StockDeductDTO;
@@ -17,15 +19,20 @@ import com.ecommerce.common.result.ResultCode;
 import com.ecommerce.common.util.RedisUtil;
 import com.ecommerce.mapper.ProductCategoryMapper;
 import com.ecommerce.mapper.ProductInfoMapper;
+import com.ecommerce.mapper.StockOperationMapper;
 import com.ecommerce.service.ProductService;
 import com.ecommerce.common.vo.ProductVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -42,12 +49,16 @@ public class ProductServiceImpl implements ProductService {
     private final ProductInfoMapper productInfoMapper;
     private final ProductCategoryMapper categoryMapper;
     private final RedisUtil redisUtil;
+    private final StockOperationMapper stockOperations;
+
     public ProductServiceImpl(ProductInfoMapper productInfoMapper,
                               ProductCategoryMapper categoryMapper,
-                              RedisUtil redisUtil) {
+                              RedisUtil redisUtil,
+                              StockOperationMapper stockOperations) {
         this.productInfoMapper = productInfoMapper;
         this.categoryMapper = categoryMapper;
         this.redisUtil = redisUtil;
+        this.stockOperations = stockOperations;
     }
 
     @Override
@@ -180,12 +191,17 @@ public class ProductServiceImpl implements ProductService {
 
     /** 库存判断和扣减在同一个数据库行锁事务内完成。 */
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public StockDeductResult deductStock(StockDeductDTO dto) {
         ProductInfo product = productInfoMapper.selectByIdForUpdate(dto.getProductId());
         if (product == null) {
             return StockDeductResult.fail(ResultCode.PRODUCT_NOT_FOUND.getCode(),
                     ResultCode.PRODUCT_NOT_FOUND.getMessage());
+        }
+        // 商品行锁负责串行化；READ COMMITTED 在等待锁后读取最新已提交流水。
+        StockOperation previous = stockOperations.selectById(dto.getOperationId());
+        if (sameOperation(previous, dto.getProductId(), dto.getQuantity(), "DEDUCT")) {
+            return StockDeductResult.ok(previous.getProductName(), previous.getPrice());
         }
         if (!ProductStatusEnum.isOnShelf(product.getStatus())) {
             return StockDeductResult.fail(ResultCode.PRODUCT_OFF_SHELF.getCode(),
@@ -205,21 +221,45 @@ public class ProductServiceImpl implements ProductService {
             return StockDeductResult.fail(ResultCode.STOCK_CONFLICT.getCode(),
                     ResultCode.STOCK_CONFLICT.getMessage());
         }
+        recordOperation(dto.getOperationId(), product, quantity, "DEDUCT");
         clearCache(product.getId());
         return StockDeductResult.ok(product.getName(), product.getPrice());
     }
 
-    /** UPDATE 本身持有行锁，回补无需额外 Redis 锁或预查询。 */
+    /** 行锁、业务去重与回补同事务提交；响应丢失后重放同一操作不会重复加库存。 */
     @Override
-    @Transactional(rollbackFor = Exception.class)
-    public void restoreStock(Long productId, Integer quantity) {
-        if (productId == null || quantity == null || quantity <= 0) {
-            throw new BusinessException(ResultCode.PARAM_ERROR, "库存回补参数不合法");
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public void restoreStock(StockRestoreDTO dto) {
+        ProductInfo product = productInfoMapper.selectByIdForUpdate(dto.getProductId());
+        if (product == null) throw new BusinessException(ResultCode.PRODUCT_NOT_FOUND);
+        if (sameOperation(stockOperations.selectById(dto.getOperationId()), dto.getProductId(), dto.getQuantity(), "RESTORE")) {
+            return;
         }
-        if (productInfoMapper.restoreStock(productId, quantity) == 0) {
+        if (productInfoMapper.restoreStock(dto.getProductId(), dto.getQuantity()) == 0) {
             throw new BusinessException(ResultCode.PRODUCT_NOT_FOUND);
         }
-        clearCache(productId);
+        recordOperation(dto.getOperationId(), product, dto.getQuantity(), "RESTORE");
+        clearCache(dto.getProductId());
+    }
+
+    private boolean sameOperation(StockOperation operation, Long productId, Integer quantity, String type) {
+        if (operation == null) return false;
+        if (!Objects.equals(operation.getProductId(), productId)
+                || !Objects.equals(operation.getQuantity(), quantity) || !type.equals(operation.getOperationType())) {
+            throw new BusinessException(ResultCode.DATA_CONFLICT, "库存操作号已用于其他操作");
+        }
+        return true;
+    }
+
+    private void recordOperation(String id, ProductInfo product, Integer quantity, String type) {
+        StockOperation operation = new StockOperation();
+        operation.setOperationId(id);
+        operation.setProductId(product.getId());
+        operation.setQuantity(quantity);
+        operation.setOperationType(type);
+        operation.setProductName(product.getName());
+        operation.setPrice(product.getPrice());
+        stockOperations.insert(operation);
     }
 
     private ProductInfo getById(Long id) {
@@ -267,7 +307,22 @@ public class ProductServiceImpl implements ProductService {
     }
 
     private void clearCache(Long id) {
-        redisUtil.delete(RedisKeyConstant.PRODUCT_DETAIL_PREFIX + id);
+        Runnable invalidate = () -> {
+            try {
+                redisUtil.delete(RedisKeyConstant.PRODUCT_DETAIL_PREFIX + id);
+            } catch (RuntimeException e) {
+                // 数据库已提交，缓存故障不能再伪装为交易回滚；展示缓存仍有 TTL。
+                log.warn("商品缓存失效失败：productId={}", id, e);
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() { invalidate.run(); }
+            });
+        } else {
+            invalidate.run();
+        }
     }
 
     private ProductVO toProductVO(ProductInfo product, Map<Long, String> categoryNameMap) {

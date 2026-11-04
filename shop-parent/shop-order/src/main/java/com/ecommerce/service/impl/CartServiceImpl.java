@@ -179,9 +179,7 @@ public class CartServiceImpl implements CartService {
 
     @Override
     public List<ShoppingCart> listSelected(Long userId) {
-        return cartMapper.selectList(new LambdaQueryWrapper<ShoppingCart>()
-                .eq(ShoppingCart::getUserId, userId)
-                .eq(ShoppingCart::getSelected, 1));
+        return cartMapper.lockSelected(userId);
     }
 
     private ShoppingCart getOwned(Long userId, Long cartItemId) {

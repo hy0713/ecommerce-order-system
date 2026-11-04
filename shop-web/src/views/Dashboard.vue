@@ -86,7 +86,7 @@ import { AlarmClock, Coin, Goods, Refresh, Tickets } from '@element-plus/icons-v
 import LineChart from '../components/charts/LineChart.vue'
 import DonutChart from '../components/charts/DonutChart.vue'
 import { getOrderPage, getOrderStats, getProductPage } from '../api'
-import { CANCELED, ORDER_STATUS, dayOf, fmtMoney, fmtNumber, shortDay } from '../utils/order'
+import { ORDER_STATUS, fmtMoney, fmtNumber, shortDay } from '../utils/order'
 
 const stats = ref({ totalOrders: 0, totalSales: 0, todayOrders: 0, todaySales: 0 })
 const productTotal = ref(0)
@@ -102,34 +102,12 @@ const cards = computed(() => [
   { label: '商品总数', value: fmtNumber(productTotal.value), icon: Goods, color: '#8b5cf6', bg: '#f5f3ff' }
 ])
 
-// ---- 销售额趋势：近 N 天，按下单日汇总（排除已取消）----
-const trendPoints = computed(() => {
-  const n = trendDays.value
-  const buckets = []
-  const today = new Date()
-  for (let i = n - 1; i >= 0; i--) {
-    const d = new Date(today)
-    d.setDate(today.getDate() - i)
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    buckets.push({ key, value: 0 })
-  }
-  const map = Object.fromEntries(buckets.map((b) => [b.key, b]))
-  for (const o of orders.value) {
-    if (o.orderStatus === CANCELED) continue
-    const b = map[dayOf(o.createTime)]
-    if (b) b.value += Number(o.totalAmount || 0)
-  }
-  return buckets.map((b) => ({ label: shortDay(b.key), value: Math.round(b.value * 100) / 100 }))
-})
-
-// ---- 订单状态分布 ----
-const donutSegments = computed(() => {
-  const count = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0 }
-  for (const o of orders.value) {
-    if (count[o.orderStatus] !== undefined) count[o.orderStatus]++
-  }
-  return [0, 1, 2, 3, 4].map((s) => ({ label: ORDER_STATUS[s].label, value: count[s], color: ORDER_STATUS[s].color }))
-})
+// 图表使用全量数据库聚合，列表分页不影响统计。
+const trendPoints = computed(() => (stats.value.trend || []).slice(-trendDays.value)
+  .map((p) => ({ label: shortDay(p.date), value: Number(p.amount) })))
+const donutSegments = computed(() => [0, 1, 2, 3, 4].map((s) => ({
+  label: ORDER_STATUS[s].label, value: stats.value.statusCounts?.[s] || 0, color: ORDER_STATUS[s].color
+})))
 
 // ---- 最近订单（列表按创建时间倒序，取前 6 条）----
 const recent = computed(() => orders.value.slice(0, 6))
@@ -139,8 +117,8 @@ const load = async () => {
   stats.value = s.data
   const p = await getProductPage({ pageNum: 1, pageSize: 1 })
   productTotal.value = p.data.total
-  // 取较新的一页订单用于趋势 / 状态分布 / 最近订单（真实数据，客户端聚合）
-  const o = await getOrderPage({ pageNum: 1, pageSize: 100 })
+  // 最近订单独立分页；统计由 /stats 聚合。
+  const o = await getOrderPage({ pageNum: 1, pageSize: 6 })
   orders.value = o.data.records || []
 }
 

@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     # 服务
     app_host: str = "0.0.0.0"
     app_port: int = 8000
+    guest_token_secret: str = ""  # 多实例须配置相同随机密钥；为空时仅当前进程有效
 
     # 大模型（OpenAI 兼容协议）
     llm_base_url: str = "https://api.deepseek.com"

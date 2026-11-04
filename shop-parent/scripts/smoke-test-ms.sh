@@ -116,7 +116,7 @@ check "同商品累加为3" "$QTY1" "3"
 check "商品名实时关联" "$(echo "$R" | field data.0.productName)" ""
 
 echo "[7] 下单（Feign 扣库存 → 本地建单 → 延迟消息）"
-R=$(req POST "$BASE/api/order" "{\"addressId\":$ADDR2}")
+R=$(req POST "$BASE/api/order" "{\"addressId\":$ADDR2,\"requestId\":\"smoke-$(date +%s%N)-$RANDOM\"}")
 check "下单成功" "$(echo "$R" | field code)" "200"
 ORDER_ID=$(echo "$R" | field data.id)
 ORDER_NO=$(echo "$R" | field data.orderNo)
@@ -146,7 +146,7 @@ check "管理员完成成功" "$(echo "$R" | field data.orderStatus)" "3"
 
 echo "[11] 取消订单（Feign 回补库存）"
 req POST "$BASE/api/cart" "{\"productId\":8,\"quantity\":1}" > /dev/null
-R=$(req POST "$BASE/api/order" "{\"addressId\":$ADDR1}")
+R=$(req POST "$BASE/api/order" "{\"addressId\":$ADDR1,\"requestId\":\"smoke-$(date +%s%N)-$RANDOM\"}")
 ORDER2=$(echo "$R" | field data.id)
 R=$(req POST "$BASE/api/order/$ORDER2/cancel")
 check "已取消" "$(echo "$R" | field data.orderStatus)" "4"
@@ -178,9 +178,9 @@ R=$(req POST "$BASE/api/cart" "{\"productId\":11,\"quantity\":1}")
 check "下架商品拒加购" "$(echo "$R" | field code)" "3002"
 R=$(req POST "$BASE/api/cart" "{\"productId\":10,\"quantity\":999}")
 check "超库存拒加购" "$(echo "$R" | field code)" "3003"
-R=$(req POST "$BASE/api/order" "{\"addressId\":999999}")
+R=$(req POST "$BASE/api/order" "{\"addressId\":999999,\"requestId\":\"smoke-$(date +%s%N)-$RANDOM\"}")
 check "非法地址下单拒绝" "$(echo "$R" | field code)" "5001"
-R=$(req POST "$BASE/api/order" "{\"addressId\":$ADDR1}")
+R=$(req POST "$BASE/api/order" "{\"addressId\":$ADDR1,\"requestId\":\"smoke-$(date +%s%N)-$RANDOM\"}")
 check "空购物车下单拒绝" "$(echo "$R" | field code)" "4001"
 R=$(req POST "$BASE/api/order/$ORDER_ID/cancel")
 check "已完成订单不可取消" "$(echo "$R" | field code)" "6002"

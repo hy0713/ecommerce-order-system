@@ -68,21 +68,10 @@ async function addToCart() {
   } catch (e) { /* 已提示 */ }
 }
 
-// 立即购买：取消全选 → 加购当前商品（默认选中）→ 跳订单确认，保证只结算当前商品
-async function buyNow() {
+// 立即购买独立传递购买意图，不改变购物车数量和勾选状态。
+function buyNow() {
   if (!checkLogin()) return
-  uni.showLoading({ title: '处理中' })
-  try {
-    // 取消全选后加购：新加购条目默认 selected=1，从而只结算当前商品。
-    // 第 3 参必须是扁平 query 对象，写成 { params: {...} } 会拼成 ?params=[object Object] 触发「参数错误」
-    await request.put('/cart/select-all', null, { selected: false })
-    await request.post('/cart', { productId: product.value.id, quantity: quantity.value })
-    uni.hideLoading()
-    await cartStore.refresh().catch(() => {})
-    uni.navigateTo({ url: '/pages/order/confirm' })
-  } catch (e) {
-    uni.hideLoading()
-  }
+  uni.navigateTo({ url: `/pages/order/confirm?productId=${product.value.id}&quantity=${quantity.value}` })
 }
 </script>
 

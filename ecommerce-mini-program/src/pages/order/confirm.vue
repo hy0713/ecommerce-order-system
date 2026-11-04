@@ -31,9 +31,9 @@
 
     <!-- 金额汇总 -->
     <view class="card amount-card">
-      <view class="amount-row"><text>商品总价</text><text>￥{{ formatPrice(cartStore.selectedTotal) }}</text></view>
+      <view class="amount-row"><text>商品总价</text><text>￥{{ formatPrice(selectedTotal) }}</text></view>
       <view class="amount-row"><text>运费</text><text>￥0.00</text></view>
-      <view class="amount-row total"><text>实付金额</text><text class="total-price">￥{{ formatPrice(cartStore.selectedTotal) }}</text></view>
+      <view class="amount-row total"><text>实付金额</text><text class="total-price">￥{{ formatPrice(selectedTotal) }}</text></view>
     </view>
 
     <!-- 提交按钮 -->
@@ -59,22 +59,42 @@ const cartStore = useCartStore()
 const { isLogin } = storeToRefs(userStore)
 const address = ref(null)
 const submitting = ref(false)
+const directItem = ref(null)
+const buyNowProductId = ref(null)
+let buyNowQuantity = null
+let checkout = null
+
+// 请求内容不变时沿用请求号，响应丢失后重试可取回原订单。
+function checkoutBody() {
+  const intent = { addressId: address.value.id }
+  if (buyNowProductId.value) Object.assign(intent, { buyNowProductId: buyNowProductId.value, buyNowQuantity })
+  const signature = JSON.stringify(intent)
+  if (!checkout || checkout.signature !== signature) {
+    checkout = { signature, requestId: `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}` }
+  }
+  return { ...intent, requestId: checkout.requestId }
+}
 
 // 选中商品（结算范围 = 购物车 selected=1）
-const selectedItems = computed(() => cartStore.items.filter((i) => i.selected === 1))
+const selectedItems = computed(() => buyNowProductId.value
+  ? (directItem.value ? [directItem.value] : [])
+  : cartStore.items.filter((i) => i.selected === 1))
+const selectedTotal = computed(() => selectedItems.value.reduce((sum, i) => sum + Number(i.productPrice) * i.quantity, 0))
 
-onLoad(async () => {
+onLoad(async (options) => {
+  buyNowProductId.value = options?.productId || null
+  buyNowQuantity = buyNowProductId.value ? Number(options.quantity) : null
   if (!checkLogin()) return
   // 监听地址选择返回
   uni.$on('addressSelected', (addr) => {
     address.value = addr
   })
-  await Promise.all([loadAddress(), refreshCart()])
+  await Promise.all([loadAddress(), buyNowProductId.value ? loadDirectProduct() : refreshCart()])
 })
 
 onShow(() => {
   if (!userStore.isLogin) return
-  refreshCart()
+  if (!buyNowProductId.value) refreshCart()
 })
 
 onUnload(() => {
@@ -90,6 +110,14 @@ async function loadAddress() {
   } catch (e) { /* 已提示 */ }
 }
 
+async function loadDirectProduct() {
+  try {
+    const p = await request.get(`/product/${buyNowProductId.value}`)
+    directItem.value = { id: p.id, productName: p.name, productPrice: p.price,
+      productIcon: p.icon, quantity: buyNowQuantity }
+  } catch (e) { /* 已提示 */ }
+}
+
 async function refreshCart() {
   await cartStore.refresh().catch(() => {})
 }
@@ -100,6 +128,7 @@ function chooseAddress() {
 }
 
 async function submit() {
+  if (submitting.value) return
   if (!address.value) {
     uni.showToast({ title: '请选择收货地址', icon: 'none' })
     return
@@ -110,7 +139,7 @@ async function submit() {
   }
   submitting.value = true
   try {
-    const data = await request.post('/order', { addressId: address.value.id })
+    const data = await request.post('/order', checkoutBody())
     uni.showToast({ title: '下单成功', icon: 'success' })
     await cartStore.refresh().catch(() => {})
     uni.redirectTo({ url: `/pages/order/detail?id=${data.id}` })

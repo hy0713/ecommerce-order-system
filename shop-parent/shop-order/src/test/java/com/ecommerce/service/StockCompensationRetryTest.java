@@ -44,6 +44,7 @@ class StockCompensationRetryTest {
         StockCompensation task = new StockCompensation();
         task.setId(1L);
         task.setOrderNo("order-1");
+        task.setBizType(StockCompensation.BIZ_ORDER_CANCEL);
         task.setProductId(101L);
         task.setQuantity(2);
         task.setStatus(StockCompensation.STATUS_PENDING);
@@ -161,6 +162,18 @@ class StockCompensationRetryTest {
         assertEquals(0, stored.get().getRetryCount());
     }
 
+    @Test
+    void lostRestoreResponseAndScheduledRetryUseSameBusinessOperationId() {
+        when(products.restoreStock(any())).thenThrow(new IllegalStateException("response lost"))
+                .thenReturn(Result.success());
+        first.restoreOrRecord("order-1", 101L, 2, StockCompensation.BIZ_ORDER_CANCEL);
+        assertEquals(1, first.retryPending(1));
+        var requests = org.mockito.ArgumentCaptor.forClass(com.ecommerce.common.feign.StockRestoreDTO.class);
+        verify(products, times(2)).restoreStock(requests.capture());
+        assertEquals("ORDER_CANCEL:order-1:101", requests.getAllValues().get(0).getOperationId());
+        assertEquals(requests.getAllValues().get(0).getOperationId(), requests.getAllValues().get(1).getOperationId());
+    }
+
     private void releaseTransaction() {
         staged.remove();
         active.remove();
@@ -173,6 +186,7 @@ class StockCompensationRetryTest {
         StockCompensation result = new StockCompensation();
         result.setId(source.getId());
         result.setOrderNo(source.getOrderNo());
+        result.setBizType(source.getBizType());
         result.setProductId(source.getProductId());
         result.setQuantity(source.getQuantity());
         result.setStatus(source.getStatus());

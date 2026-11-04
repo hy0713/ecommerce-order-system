@@ -46,7 +46,7 @@ public class StockController {
     @Operation(summary = "回补库存")
     @PostMapping("/restore")
     public Result<Void> restoreStock(@Validated @RequestBody StockRestoreDTO dto) {
-        productService.restoreStock(dto.getProductId(), dto.getQuantity());
+        productService.restoreStock(dto);
         return Result.success();
     }
 }

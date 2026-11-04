@@ -16,7 +16,7 @@ import java.time.LocalDateTime;
  * <p>跨服务下单/取消没有强一致事务，回补失败如果只打日志就会造成库存永久少卖。
  * 本表把失败任务落库，配合 {@code StockCompensationScheduler} 实现最终一致。
  *
- * <p>唯一键 (order_no, product_id, biz_type) 保证同一笔回补只登记一次，天然幂等。
+ * <p>唯一键 (order_no, product_id, biz_type) 保证任务只登记一次；远程库存业务去重由 stock_operation 保证。
  */
 @Data
 @TableName("stock_compensation")

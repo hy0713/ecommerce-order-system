@@ -61,6 +61,7 @@ public class StockCompensationService {
         }
         try {
             StockRestoreDTO dto = new StockRestoreDTO();
+            dto.setOperationId(bizType + ":" + orderNo + ":" + productId);
             dto.setProductId(productId);
             dto.setQuantity(quantity);
             Result<Void> result = productFeignClient.restoreStock(dto);
@@ -113,6 +114,7 @@ public class StockCompensationService {
 
     private boolean retryLocked(StockCompensation task) {
         StockRestoreDTO dto = new StockRestoreDTO();
+        dto.setOperationId(task.getBizType() + ":" + task.getOrderNo() + ":" + task.getProductId());
         dto.setProductId(task.getProductId());
         dto.setQuantity(task.getQuantity());
         Result<Void> result;

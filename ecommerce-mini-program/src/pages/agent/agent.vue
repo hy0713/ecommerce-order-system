@@ -96,6 +96,7 @@ const input = ref('')
 const sending = ref(false)
 const scrollTarget = ref('')
 const sessionId = ref(null)
+const guestToken = ref(null)
 const sessionTitle = ref('智能客服')
 
 // 页面可用高度：小程序里 windowHeight 已扣除 tabBar，用它做 flex 高度最稳
@@ -115,22 +116,24 @@ const canSend = computed(() => !!input.value.trim() && !sending.value)
 let initedFor = null
 
 onShow(async () => {
-  const key = isLogin.value ? 'login' : 'guest'
+  const key = isLogin.value ? userStore.token : 'guest'
   if (initedFor === key) return
   initedFor = key
+  resetSession()
   if (!isLogin.value) {
     // 游客：会话接口需要登录，直接进欢迎态提问（知识类问题仍可用）
     messages.value = []
     sessionId.value = null
     return
   }
-  await loadRecent()
+  await loadRecent(key)
 })
 
 // 延续最近一个会话（切 tab 回来能看到上次聊到哪），没有则留空等首次提问自动建会话
-async function loadRecent() {
+async function loadRecent(identity) {
   try {
     const list = await agent.get('/session/list')
+    if (identity !== initedFor) return
     const first = (list || [])[0]
     if (!first) {
       messages.value = []
@@ -140,6 +143,7 @@ async function loadRecent() {
     sessionId.value = first.id
     sessionTitle.value = first.title || '智能客服'
     const history = await agent.get(`/session/${first.id}/messages`)
+    if (identity !== initedFor) return
     messages.value = (history || []).map((m) => ({
       role: m.role,
       content: m.content,
@@ -150,6 +154,12 @@ async function loadRecent() {
 }
 
 function newSession() {
+  if (sending.value) return
+  resetSession()
+}
+
+function resetSession() {
+  guestToken.value = null
   sessionId.value = null
   sessionTitle.value = '智能客服'
   messages.value = []
@@ -167,6 +177,7 @@ function askQuick(q) {
 
 async function send() {
   if (!canSend.value) return
+  const identity = initedFor
   const content = input.value.trim()
   input.value = ''
   messages.value.push({ role: 'user', content, tools: [] })
@@ -177,9 +188,12 @@ async function send() {
     // 身份由网关按 token 注入，前端不再传 user_id
     const data = await agent.post('/chat', {
       session_id: sessionId.value,
+      guest_token: guestToken.value,
       content,
       ecom_token: uni.getStorageSync('token') || null
     })
+    if (identity !== initedFor) return
+    guestToken.value = data.guest_token || null
     if (data.session_id) sessionId.value = data.session_id
     messages.value.push({
       role: 'assistant',
@@ -187,6 +201,7 @@ async function send() {
       tools: parseTools(data.tool_calls)
     })
   } catch (e) {
+    if (identity !== initedFor) return
     // 失败也要给用户一条可见反馈，否则「点了发送没反应」
     messages.value.push({
       role: 'assistant',

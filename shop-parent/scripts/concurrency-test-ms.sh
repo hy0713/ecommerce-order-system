@@ -48,7 +48,7 @@ done
 rm -f "$TMPD/conc-"*.json
 for i in $(seq 1 $TOTAL_USERS); do
   (
-    printf '{"addressId":%s}' "${ADDRS[$i]}" > "$TMPD/conc-body-$i.json"
+    printf '{"addressId":%s,"requestId":"conc-%s-%s"}' "${ADDRS[$i]}" "$(date +%s%N)" "$i" > "$TMPD/conc-body-$i.json"
     curl -s -X POST "$BASE/api/order" -H "Content-Type: application/json" \
       -H "Authorization: Bearer ${TOKENS[$i]}" \
       --data @"$TMPD/conc-body-$i.json" > "$TMPD/conc-$i.json"

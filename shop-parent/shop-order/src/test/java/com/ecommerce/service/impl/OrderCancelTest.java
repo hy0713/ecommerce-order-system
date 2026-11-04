@@ -39,7 +39,7 @@ class OrderCancelTest {
         var details = mock(OrderDetailMapper.class);
         compensation = mock(StockCompensationService.class);
         service = new OrderServiceImpl(master, details, mock(ShoppingCartMapper.class), mock(CartService.class),
-                mock(ProductFeignClient.class), mock(UserFeignClient.class), mock(RabbitTemplate.class), compensation);
+                mock(ProductFeignClient.class), mock(UserFeignClient.class), mock(RabbitTemplate.class), compensation, mock(com.ecommerce.mapper.CheckoutRequestMapper.class));
         var order = new OrderMaster();
         order.setId(1L);
         order.setOrderNo("order-1");

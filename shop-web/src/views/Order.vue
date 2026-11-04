@@ -110,12 +110,11 @@
       </div>
     </el-drawer>
 
-    <!-- 模拟下单：选购商品 → 自动确保收货地址 → 加购 → 提交订单 -->
+    <!-- 模拟下单：选购商品 → 自动确保收货地址 → 直购 → 提交订单 -->
     <el-dialog v-model="simulateVisible" title="模拟下单" width="500px">
       <div class="sim-flow">
         <div class="sim-step">选购商品</div><el-icon><ArrowRight /></el-icon>
         <div class="sim-step">创建收货地址</div><el-icon><ArrowRight /></el-icon>
-        <div class="sim-step">加入购物车</div><el-icon><ArrowRight /></el-icon>
         <div class="sim-step">提交订单</div>
       </div>
       <el-form label-width="80px" style="margin-top: 18px">
@@ -142,7 +141,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowRight, Refresh, ShoppingCart } from '@element-plus/icons-vue'
 import {
-  addAddress, addCart, adminCancelOrder, createOrder, getAddressList,
+  addAddress, adminCancelOrder, createOrder, getAddressList,
   getOrderDetail, getOrderPage, getProductPage, shipOrder
 } from '../api'
 import { useUserStore } from '../store/user'
@@ -171,6 +170,7 @@ const simulateVisible = ref(false)
 const simulating = ref(false)
 const onSaleProducts = ref([])
 const simulate = reactive({ productId: null, quantity: 1 })
+let checkout = null
 
 const load = async (page) => {
   if (page) query.pageNum = page
@@ -224,12 +224,14 @@ const handleCancel = async (row) => {
 }
 
 const openSimulate = async () => {
+  checkout = null
   const res = await getProductPage({ pageNum: 1, pageSize: 100, status: 1 })
   onSaleProducts.value = res.data.records
   simulateVisible.value = true
 }
 
 const handleSimulate = async () => {
+  if (simulating.value) return
   if (!simulate.productId) {
     ElMessage.warning('请选择商品')
     return
@@ -242,8 +244,10 @@ const handleSimulate = async () => {
       addresses = (await getAddressList()).data
     }
     const addressId = addresses.find((a) => a.isDefault === 1)?.id || addresses[0].id
-    await addCart({ productId: simulate.productId, quantity: simulate.quantity })
-    const orderRes = await createOrder({ addressId })
+    const intent = { addressId, buyNowProductId: simulate.productId, buyNowQuantity: simulate.quantity }
+    const signature = JSON.stringify(intent)
+    if (!checkout || checkout.signature !== signature) checkout = { signature, requestId: crypto.randomUUID() }
+    const orderRes = await createOrder({ ...intent, requestId: checkout.requestId })
     ElMessage.success(`下单成功，订单号：${orderRes.data.orderNo}`)
     simulateVisible.value = false
     load()

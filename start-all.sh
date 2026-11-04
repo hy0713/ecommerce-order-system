@@ -140,12 +140,14 @@ wait_port 5672 "RabbitMQ" 60
 
 # ── 2. 数据库增量迁移（幂等，可重复执行）────────────────────────
 step "2. 数据库增量迁移"
-if docker exec -i ecommerce-mysql mysql --default-character-set=utf8mb4 -uroot -proot123456 \
-     < "$ROOT/sql/migration_2026_09.sql" >"$LOGS/migration.log" 2>&1; then
-  ok "迁移已应用（user.role / stock_compensation）"
-else
-  err "迁移失败，见 $LOGS/migration.log"; exit 1
-fi
+for migration in "$ROOT"/sql/migration_*.sql; do
+  if docker exec -i ecommerce-mysql mysql --default-character-set=utf8mb4 -uroot -proot123456 \
+       < "$migration" >>"$LOGS/migration.log" 2>&1; then
+    ok "迁移已应用：$(basename "$migration")"
+  else
+    err "迁移失败，见 $LOGS/migration.log"; exit 1
+  fi
+done
 
 # ── 3. Nacos 注册中心 ─────────────────────────────────────────
 if [ "$MODE" != "mono" ]; then

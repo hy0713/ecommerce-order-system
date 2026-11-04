@@ -3,8 +3,11 @@ import json
 import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
+from app.common.utils.snowflake import snowflake
 from app.database.models import AgentMessage
 from app.database.mq import LOG_EXCHANGE, LOG_ROUTING_KEY, mq_manager
 from app.database.redis import redis_client
@@ -67,6 +70,8 @@ async def persist_messages(db: AsyncSession, session_id: int,
                            user_content: str, assistant_content: str, tool_calls_json: str | None) -> None:
     """对话落库：优先 MQ 异步，MQ 不可用降级同步直写 MySQL"""
     payload = {
+        "user_message_id": snowflake.next_id(),
+        "assistant_message_id": snowflake.next_id(),
         "session_id": session_id,
         "user_content": user_content,
         "assistant_content": assistant_content,
@@ -79,12 +84,26 @@ async def persist_messages(db: AsyncSession, session_id: int,
 
 
 async def _direct_insert(db: AsyncSession, payload: dict) -> None:
+    # 同一发送信封重投时沿用主键，兼容升级前已入队的旧信封。
+    user_id = payload.setdefault("user_message_id", snowflake.next_id())
+    assistant_id = payload.setdefault("assistant_message_id", snowflake.next_id())
     db.add_all([
-        AgentMessage(session_id=payload["session_id"], role="user", content=payload["user_content"]),
-        AgentMessage(session_id=payload["session_id"], role="assistant", content=payload["assistant_content"],
+        AgentMessage(id=user_id, session_id=payload["session_id"], role="user", content=payload["user_content"]),
+        AgentMessage(id=assistant_id, session_id=payload["session_id"], role="assistant", content=payload["assistant_content"],
                      tool_calls=payload.get("tool_calls")),
     ])
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        saved = (await db.execute(select(AgentMessage).where(AgentMessage.id.in_([user_id, assistant_id])))).scalars().all()
+        actual = {m.id: (m.session_id, m.role, m.content, m.tool_calls) for m in saved}
+        expected = {
+            user_id: (payload["session_id"], "user", payload["user_content"], None),
+            assistant_id: (payload["session_id"], "assistant", payload["assistant_content"], payload.get("tool_calls")),
+        }
+        if actual != expected:
+            raise  # 其他约束错误不能冒充成功重放
 
 
 async def mq_log_handler(payload: dict) -> None:

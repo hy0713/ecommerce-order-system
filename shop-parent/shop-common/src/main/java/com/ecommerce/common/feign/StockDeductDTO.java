@@ -4,6 +4,8 @@ import lombok.Data;
 
 import javax.validation.constraints.Max;
 import javax.validation.constraints.Min;
+import javax.validation.constraints.NotBlank;
+import javax.validation.constraints.Size;
 import javax.validation.constraints.NotNull;
 import java.io.Serializable;
 
@@ -14,6 +16,10 @@ import java.io.Serializable;
 public class StockDeductDTO implements Serializable {
 
     private static final long serialVersionUID = 1L;
+
+    @NotBlank(message = "库存操作号不能为空")
+    @Size(max = 100)
+    private String operationId;
 
     @NotNull(message = "商品ID不能为空")
     private Long productId;

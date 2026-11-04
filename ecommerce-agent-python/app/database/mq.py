@@ -13,9 +13,11 @@ import logging
 import queue
 import threading
 import time
+import uuid
 from typing import Awaitable, Callable, Optional
 
 import pika
+from sqlalchemy.exc import InterfaceError, OperationalError
 
 logger = logging.getLogger("app.mq")
 
@@ -40,6 +42,7 @@ class MQManager:
         self._consumer_threads: list[threading.Thread] = []
         self._stop_event = threading.Event()
         self._send_queue: "queue.Queue[dict]" = queue.Queue(maxsize=2000)
+        self._pending: dict | None = None
         self._main_loop: Optional[asyncio.AbstractEventLoop] = None
         # 消费者业务回调（在主事件循环中执行）
         self._handlers: dict[str, Callable[[dict], Awaitable[None]]] = {}
@@ -75,10 +78,11 @@ class MQManager:
         if not self.healthy:
             return False
         try:
-            self._send_queue.put_nowait({"exchange": exchange, "routing_key": routing_key, "payload": payload})
+            self._send_queue.put_nowait({"exchange": exchange, "routing_key": routing_key, "payload": payload,
+                                        "message_id": uuid.uuid4().hex})
             return True
         except queue.Full:
-            logger.warning("MQ 发送队列已满，丢弃消息")
+            logger.warning("MQ 发送队列已满，由调用方降级处理")
             return False
 
     # ---------- 消费者回调注册 ----------
@@ -88,29 +92,42 @@ class MQManager:
     # ---------- 生产者线程 ----------
     def _producer_loop(self) -> None:
         while not self._stop_event.is_set():
+            conn = None
             try:
                 conn = pika.BlockingConnection(self._params)
                 ch = conn.channel()
                 self._declare(ch)
+                ch.confirm_delivery()
                 self.healthy = True
                 logger.info("MQ producer 已连接")
                 while not self._stop_event.is_set():
                     try:
-                        item = self._send_queue.get(timeout=1)
+                        if self._pending is None:
+                            self._pending = self._send_queue.get(timeout=1)
                     except queue.Empty:
+                        conn.process_data_events(time_limit=0)
                         continue        # 空闲超时是正常状态，不是连接故障
-                    if item is None:
-                        break
+                    item = self._pending
                     ch.basic_publish(
                         exchange=item["exchange"], routing_key=item["routing_key"],
                         body=json.dumps(item["payload"], ensure_ascii=False).encode("utf-8"),
-                        properties=pika.BasicProperties(delivery_mode=2),  # 持久化
+                        properties=pika.BasicProperties(delivery_mode=2, message_id=item["message_id"]),
+                        mandatory=True,
                     )
-                conn.close()
+                    # 只有 broker confirm 成功才移除；重连沿用同一消息和 ID。
+                    self._pending = None
+                    self._send_queue.task_done()
             except Exception as e:
                 self.healthy = False
                 logger.warning("MQ producer 连接异常: %s，%s 后重连", e, RETRY_BASE)
                 self._stop_event.wait(RETRY_BASE)
+            finally:
+                self.healthy = False
+                if conn is not None and conn.is_open:
+                    try:
+                        conn.close()
+                    except Exception:
+                        logger.debug("关闭 producer 连接失败", exc_info=True)
 
     # ---------- 消费者线程 ----------
     def _consumer_loop(self, queue_name: str) -> None:
@@ -122,14 +139,12 @@ class MQManager:
                 self._declare(ch)
                 ch.basic_qos(prefetch_count=2)
                 ch.basic_consume(queue_name, self._make_callback(queue_name, ch))
-                self.healthy = True
                 logger.info("MQ consumer[%s] 已连接", queue_name)
                 backoff = RETRY_BASE
                 while not self._stop_event.is_set():
                     conn.process_data_events(time_limit=1)
                 conn.close()
             except Exception as e:
-                self.healthy = False
                 logger.warning("MQ consumer[%s] 连接异常: %s，%s 后重连", queue_name, e, backoff)
                 self._stop_event.wait(backoff)
                 backoff = min(backoff * 2, RETRY_MAX)
@@ -164,6 +179,9 @@ class MQManager:
                 channel.basic_ack(method.delivery_tag)
             except asyncio.TimeoutError:
                 logger.error("MQ handler[%s] 处理超时，requeue", queue_name)
+                channel.basic_nack(method.delivery_tag, requeue=True)
+            except (OperationalError, InterfaceError) as e:
+                logger.warning("MQ handler[%s] 数据库暂不可用，requeue: %s", queue_name, e)
                 channel.basic_nack(method.delivery_tag, requeue=True)
             except Exception as e:
                 logger.error("MQ handler[%s] 处理异常: %s", queue_name, e)

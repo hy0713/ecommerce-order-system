@@ -52,9 +52,14 @@ class OrderCreateCompensationTest {
         UserFeignClient users = mock(UserFeignClient.class);
         compensation = mock(StockCompensationService.class);
         rabbit = mock(RabbitTemplate.class);
-        service = new OrderServiceImpl(master, detail, cart, carts, products, users, rabbit, compensation);
+        var checkouts = mock(com.ecommerce.mapper.CheckoutRequestMapper.class);
+        var reservation = new com.ecommerce.mapper.CheckoutRequestMapper.CheckoutRequest();
+        reservation.setRequestHash(cn.hutool.crypto.digest.DigestUtil.sha256Hex("1|null|null"));
+        when(checkouts.lock(anyLong(), anyString())).thenReturn(reservation);
+        service = new OrderServiceImpl(master, detail, cart, carts, products, users, rabbit, compensation, checkouts);
         request = new OrderCreateDTO();
         request.setAddressId(1L);
+        request.setRequestId("test-checkout");
         when(users.getAddress(1L)).thenReturn(Result.success(new UserAddress()));
         when(carts.listSelected(7L)).thenReturn(List.of(item(11L, 101L, 2), item(12L, 102L, 3)));
         when(products.deductStock(any())).thenReturn(Result.success(StockDeductResult.ok("product", BigDecimal.TEN)));
