@@ -8,10 +8,47 @@ import shutil
 import socket
 import subprocess
 import time
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICES = {"user": 8081, "product": 8082, "order": 8083, "gateway": 8080}
+COMPACT = ["-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Xss512k", "-Xms24m", "-Xmx160m"]
+PROFILES = {
+    "standard": ["-Xms32m", "-Xmx256m"],
+    "compact": COMPACT,
+    "lean": [*COMPACT, "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=25",
+             "-XX:-ShrinkHeapInSteps", "-Dio.netty.allocator.maxOrder=7",
+             "-Dio.netty.allocator.numDirectArenas=2", "-Dio.netty.allocator.numHeapArenas=2"],
+}
+
+
+def probe_port(port):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", port))
+        return sock.getsockname()[1]
+
+
+def web_port():
+    for port in (5173, 15173):
+        try:
+            return probe_port(port)
+        except OSError:
+            print(f"网页端口 {port} 不可用，自动切换。", flush=True)
+    return probe_port(0)
+
+
+def wait_ready(check, url, valid, attempts, error, origin=None):
+    request = Request(url, headers={"Origin": origin} if origin else {})
+    for _ in range(attempts):
+        check()
+        try:
+            with urlopen(request, timeout=3) as response:
+                if valid(json.load(response)):
+                    return
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        time.sleep(1)
+    raise TimeoutError(error)
 
 
 def local_env():
@@ -34,7 +71,10 @@ def main():
     parser.add_argument("--web", action="store_true")
     parser.add_argument("--desktop", action="store_true")
     parser.add_argument("--bench", action="store_true")
-    parser.add_argument("--compact", action="store_true", help="small local demo, not a production JVM profile")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--compact", dest="profile", action="store_const", const="compact")
+    profile.add_argument("--lean", dest="profile", action="store_const", const="lean")
+    parser.set_defaults(profile="standard")
     parser.add_argument("--verify", action="store_true")
     args = parser.parse_args()
     env = local_env()
@@ -56,15 +96,22 @@ def main():
             if proc.poll() is not None:
                 raise RuntimeError(f"{name} stopped. Check .run/{name}.log")
 
-    for port in [*SERVICES.values(), *([18000] if args.ai else []), *([5173] if args.web else [])]:
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", port))
+    for port in [*SERVICES.values(), *([18000] if args.ai else [])]:
+        try:
+            probe_port(port)
+        except OSError as exc:
+            raise RuntimeError(f"服务端口 {port} 已被占用或被系统保留，请检查后重试。") from exc
+    if args.web:
+        selected = web_port()
+        env["SHOP_WEB_PORT"] = str(selected)
+        origin = f"http://127.0.0.1:{selected}"
     options = ["--server.address=127.0.0.1"]
     if not args.nacos:
         options += ["--spring.cloud.nacos.discovery.enabled=false"]
         options += [f"--spring.cloud.discovery.client.simple.instances.shop-{name}[0].uri=http://127.0.0.1:{port}"
                     for name, port in SERVICES.items()]
-    vm = ["-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Xss512k", "-Xms24m", "-Xmx160m"] if args.compact else ["-Xms32m", "-Xmx256m"]
+    vm = PROFILES[args.profile]
+    print("JVM:", args.profile, flush=True)
     try:
         for name in SERVICES:
             target = ROOT/args.project/f"shop-{name}"/"target"
@@ -78,49 +125,41 @@ def main():
                 env["SHOP_VERIFY"] = "1"
             env.update(REDIS_PORT="16380", APP_PORT="18000", APP_HOST="127.0.0.1")
             start("ai", [sys.executable, "-m", "uvicorn", "app.main:app", "--port", "18000"], ROOT/"assistant")
+        pending = set(SERVICES)
         for _ in range(150):
             check()
-            if not all("Started Shop" in (logs/f"{name}.log").read_text(encoding="utf8", errors="replace")
-                       for name in SERVICES):
-                time.sleep(1)
-                continue
-            try:
-                with urlopen("http://127.0.0.1:8080/api/category/tree", timeout=3) as response:
-                    if json.load(response)["code"] == 200:
-                        if args.ai:
-                            with urlopen("http://127.0.0.1:8080/api/agent/health", timeout=3) as health:
-                                if not json.load(health)["data"]["healthy"]:
-                                    time.sleep(1)
-                                    continue
-                        break
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
+            pending = {name for name in pending if "Started Shop" not in
+                       (logs/f"{name}.log").read_text(encoding="utf8", errors="replace")}
+            if not pending:
+                break
             time.sleep(1)
         else:
-            raise TimeoutError("Gateway did not become ready. See .run/")
+            raise TimeoutError(f"启动超时，请检查 .run/ 下的日志：{', '.join(sorted(pending))}")
+        wait_ready(check, "http://127.0.0.1:8080/api/category/tree", lambda r: r["code"] == 200,
+                   60, "Gateway unavailable. See .run/gateway.log")
+        if args.ai:
+            wait_ready(check, "http://127.0.0.1:8080/api/agent/health", lambda r: r["data"]["healthy"],
+                       150, "Assistant unavailable. See .run/ai.log")
         print("Shop ready at http://127.0.0.1:8080", flush=True)
         if args.web:
             web = ROOT/"shop-web"
             vite = web/"node_modules/vite/bin/vite.js"
             if not vite.exists():
                 raise RuntimeError("Install web dependencies: npm --prefix shop-web ci")
-            start("web", ["node", "--dns-result-order=ipv4first", str(vite), "--host", "127.0.0.1", "--strictPort"], web)
-            for _ in range(30):
-                check()
-                try:
-                    with urlopen("http://127.0.0.1:5173/api/category/tree", timeout=3) as response:
-                        if json.load(response)["code"] == 200:
-                            break
-                except (OSError, ValueError):
-                    pass
-                time.sleep(1)
-            else:
-                raise TimeoutError("Web proxy unavailable. See .run/web.log")
-            url = "http://127.0.0.1:5173/"
+            start("web", ["node", "--dns-result-order=ipv4first", str(vite), "--host", "127.0.0.1",
+                          "--port", str(selected), "--strictPort"], web)
+            wait_ready(check, origin + "/api/category/tree", lambda r: r["code"] == 200,
+                       30, "Web proxy unavailable. See .run/web.log and CORS_ALLOWED_ORIGINS.", origin)
+            url = origin + "/"
+            with urlopen(Request(url, headers={"Accept": "text/html"}), timeout=5) as page:
+                if b'id="app"' not in page.read():
+                    raise RuntimeError("Web entry page unavailable. See .run/web.log")
             print("Web:", url, flush=True)
             if args.desktop:
                 check()
-                (logs / "desktop.ready").touch()
+                marker = logs / "desktop.tmp"
+                marker.write_text(str(selected), encoding="ascii")
+                marker.replace(logs / "desktop.ready")
                 print("启动成功。请保留此窗口，退出时双击「一键停止」。", flush=True)
                 if not os.environ.get("SHOP_NO_BROWSER"):
                     try:
@@ -129,7 +168,7 @@ def main():
                         print("未能打开浏览器，请手动访问上方地址。", flush=True)
         if args.verify:
             from verify import verify
-            verify(args.ai)
+            verify(args.ai, selected if args.web else None)
         elif args.bench:
             from bench import measure
             measure([processes[name].pid for name in SERVICES])

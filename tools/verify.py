@@ -7,12 +7,14 @@ import time
 import uuid
 
 
-def verify(ai=False):
-    client = HTTPConnection("127.0.0.1", 8080, timeout=20)
+def verify(ai=False, web_port=None):
+    client = HTTPConnection("127.0.0.1", web_port or 8080, timeout=20)
     suffix = uuid.uuid4().hex[:12]
 
     def call(path, token=None, body=None, method=None, expected=200):
         headers = {"Content-Type": "application/json"}
+        if web_port:
+            headers["Origin"] = f"http://127.0.0.1:{web_port}"
         if token:
             headers["Authorization"] = "Bearer " + token
         client.request(method or ("POST" if body is not None else "GET"), "/api/" + path,

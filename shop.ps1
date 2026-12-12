@@ -1,16 +1,18 @@
 # Run from PowerShell. Ctrl+C stops only the application processes.
 [CmdletBinding()]
 param(
-    [ValidateSet("start","verify","bench","stop")]
+    [ValidateSet("start","verify","bench","stop","pack")]
     [string]$Action = "start",
     [switch]$Ai,
     [switch]$Nacos,
     [switch]$Standard,
-    [switch]$Desktop
+    [switch]$Desktop,
+    [switch]$Compact
 )
 
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
+if ($Compact -and $Standard) { throw "Choose either -Compact or -Standard." }
 
 function Invoke-ShopCommand {
     param([string]$Exe, [string[]]$Options)
@@ -20,7 +22,7 @@ function Invoke-ShopCommand {
 
 $compose = @("compose","-f","infra/compose.yaml")
 if ($Action -eq "stop") {
-    Invoke-ShopCommand "docker" ($compose + @("--profile","ai","stop"))
+    Invoke-ShopCommand "docker" ($compose + @("--profile","ai","stop","-t","75"))
     return
 }
 if ($Ai) { $compose += @("--profile","ai") }
@@ -29,8 +31,13 @@ if (!$env:JAVA_HOME -and (Test-Path "C:\Program Files\Java\jdk-17\bin\java.exe")
 }
 if (!$env:JAVA_HOME) { throw "Set JAVA_HOME to a JDK 17 installation." }
 
-Invoke-ShopCommand "docker" ($compose + @("up","-d","--wait"))
 $build = if (Get-Command mvn.cmd -ErrorAction SilentlyContinue) { "mvn.cmd" } else { ".\backend\mvnw.cmd" }
+if ($Action -eq "pack") {
+    Invoke-ShopCommand $build @("-f","backend/pom.xml","package")
+    Invoke-ShopCommand "python" @("tools/bundle.py")
+    return
+}
+Invoke-ShopCommand "docker" ($compose + @("up","-d","--wait"))
 $rebuild = !$Desktop
 if ($Desktop) {
     $modules = Get-ChildItem backend/shop-* -Directory
@@ -49,7 +56,7 @@ if ($rebuild) {
 $python = "python"
 $run = @("tools/run.py")
 if ($Desktop) { $run += "--desktop" }
-if (!$Standard) { $run += "--compact" }
+if ($Compact) { $run += "--compact" } elseif (!$Standard) { $run += "--lean" }
 if ($Nacos) { $run += "--nacos" }
 if ($Ai) {
     $python = ".\assistant\.venv\Scripts\python.exe"
@@ -74,6 +81,7 @@ if ($Action -eq "bench") {
     $run += "--web"
 }
 if ($Action -eq "verify") {
+    Invoke-ShopCommand "python" @("-m","unittest","discover","-s","tools")
     Invoke-ShopCommand "node" @("--test","tools/frontend-regression.cjs")
     $run += "--verify"
 }

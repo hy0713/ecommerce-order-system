@@ -10,7 +10,6 @@ $state = Join-Path $root ".run"
 $lockPath = Join-Path $state "desktop.lock"
 $stop = Join-Path $state "stop.request"
 $ready = Join-Path $state "desktop.ready"
-$url = "http://127.0.0.1:5173/"
 
 function Open-ShopLock {
     try {
@@ -64,6 +63,9 @@ $lease = Open-ShopLock
 if (!$lease) {
     if ($Action -eq "start") {
         if ((Test-Path $ready) -and !(Test-Path $stop)) {
+            $port = [int](Get-Content -LiteralPath $ready -Raw)
+            if ($port -lt 1 -or $port -gt 65535) { throw "后台端口无效，请重新启动。" }
+            $url = "http://127.0.0.1:$port/"
             Write-Host "拾单已运行 $url"
             if (!$env:SHOP_NO_BROWSER) { Start-Process -FilePath $url }
         } else {
