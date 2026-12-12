@@ -1,161 +1,142 @@
-# 拾单 · 电商订单微服务系统
+# 拾单｜电商订单微服务
 
-用微信小程序买一件商品，再到网页后台处理同一笔订单。这个项目把买家、商家和后端服务串在一起，适合从一笔订单入手学习 Spring Cloud 微服务。
+拾单是一套能在本地跑通交易流程的电商系统。买家用微信小程序下单，商家在网页后台处理同一笔订单。可以用它观察购物车如何结算、重复请求如何去重，以及取消订单后库存如何恢复。
 
-**支付为模拟操作，不会真实扣款。** 首次体验只需启动 Java 微服务和两个客户端，AI 客服可以稍后配置。
+**Java 17 · Spring Boot 2.7 · Spring Cloud Alibaba · MySQL 8 · Redis · RabbitMQ · Vue 3 · uni-app**
 
-[本地启动](#本地启动) · [完成第一笔订单](#完成第一笔订单) · [系统架构](#系统架构) · [常见问题](#常见问题) · [开发与测试](#开发与测试)
+[快速开始](#快速开始) · [第一笔订单](#第一笔订单) · [架构与源码](#架构与源码) · [测试与性能](#测试与性能) · [排查问题](#排查问题)
 
-## 两个入口
-
-| 使用者 | 入口 | 可以做什么 |
-| --- | --- | --- |
-| 买家 | [微信小程序](ecommerce-mini-program/README.md) | 注册、浏览分类、搜索商品、管理地址、购物车结算、立即购买、模拟付款、取消和查看订单 |
-| 商家 | [网页工作台](shop-web/README.md) | 管理分类、商品和库存，查看订单金额与状态分布，处理取消、发货和完成订单 |
-| 客服使用者 | [可选的 AI 服务](ecommerce-agent-python/README.md) | 买家咨询商品与订单，商家管理会话和知识库 |
-
-## 本地启动
-
-以下步骤适用于 **Windows + Git Bash**。启动脚本依赖 Windows 端口检查和 Git Bash 的路径转换。所有命令从仓库根目录执行。
+## 快速开始
 
 ### 1. 准备环境
 
-| 工具 | 要求 |
+一键启动脚本面向 Windows。首次启动需要联网下载镜像和依赖。
+
+| 需要安装 | 用途 |
 | --- | --- |
-| JDK、Maven | JDK 17、Maven 3.9+，也可以使用仓库中的 Maven Wrapper |
-| Node.js、npm | Node.js 22+，使用 npm 安装锁文件中的依赖 |
-| Docker Desktop | 先启动引擎，确认 `docker ps` 能正常返回 |
-| Nacos Server | 解压 2.2.3，确认安装目录下存在 `target/nacos-server.jar` |
-| 微信开发者工具 | 用于导入编译后的小程序 |
+| Docker Desktop，包含 Docker Compose | 运行 MySQL、Redis、RabbitMQ |
+| JDK 17 | 构建和运行 Java 服务。请设置 `JAVA_HOME` |
+| Python 3.12 | 管理本地进程。确认终端能执行 `python` |
+| Node.js 22+ 和 npm | 运行网页后台、编译小程序 |
+| 微信开发者工具 | 体验买家端时使用 |
 
-### 2. 获取代码并构建
+Maven 3.9 和 Nacos 可选。没有本机 Maven 时脚本会使用仓库中的 [Maven Wrapper](backend/mvnw.cmd)。默认通过本地固定地址发现服务。购物流程不需要模型密钥。
 
-```bash
+### 2. 双击启动
+
+下载并解压仓库，或者在终端执行以下命令。
+
+```powershell
 git clone https://github.com/hy0713/ecommerce-order-system.git
 cd ecommerce-order-system
-
-bash ./mvnw -f shop-parent/pom.xml package
-npm --prefix shop-web ci
-npm --prefix ecommerce-mini-program ci
-npm --prefix ecommerce-mini-program run build:mp-weixin
 ```
 
-已安装 Maven 时也可执行 `mvn -f shop-parent/pom.xml package`。**微服务工程位于 shop-parent**，根目录的 pom.xml 属于保留的历史单体。
+在项目根目录双击 **[一键启动.bat](一键启动.bat)**。脚本会尝试唤起 Docker Desktop，检查小程序和后端是否需要编译，启动中间件、四个 Java 服务和网页后台。网页代理连通后会尝试打开浏览器。
 
-### 3. 启动服务
+| 本地入口 | 使用方式 |
+| --- | --- |
+| [商家工作台](http://127.0.0.1:5173/) | 新演示库默认管理员为 `admin`，密码为 `123456` |
+| [网关分类接口](http://127.0.0.1:8080/api/category/tree) | 正常时返回 JSON，业务字段 `code` 为 `200` |
+| 买家小程序 | 在微信开发者工具中导入 `ecommerce-mini-program/dist/build/mp-weixin`，注册普通账号 |
 
-将下面的路径换成本机的 Nacos 安装目录。比如 Windows 的 `E:\tools\nacos-2.2.3` 在 Git Bash 中写作 `/e/tools/nacos-2.2.3`。
+保留启动窗口。重复双击会打开已运行的后台。结束时双击 **[一键停止.bat](一键停止.bat)**，脚本会关闭一键启动的应用并停止本项目容器，保留数据卷。
 
-```bash
-export NACOS_HOME="/e/tools/nacos-2.2.3"
-bash start-all.sh all
-```
+> 默认密码仅用于本地演示。首次建库前可通过 `SHOP_ADMIN_PASSWORD` 指定初始密码。修改这个变量不会重置已有账号。
 
-脚本会启动 MySQL、Redis、RabbitMQ，应用数据库迁移，并启动 Nacos、微服务和已安装依赖的网页后台。未配置 Python 环境时可以跳过 AI 服务。已有数据库请先备份。
+### 3. 按需启用客服
 
-打开 [商品分类接口](http://localhost:8080/api/category/tree)，看到 `code` 为 `200` 后，再打开 [商家工作台](http://localhost:5173)。如果页面打不开，请查看仓库下的 `logs/`。
+如需智能客服，将 [assistant/.env.example](assistant/.env.example) 复制为 `assistant/.env`，填写模型配置后重新启动。已有配置请勿覆盖。双击启动时检测到该文件会自动启用客服和 Redis Stack。未配置模型密钥时，聊天返回回退提示。正常模型调用可能产生费用。
 
-### 4. 导入微信小程序
+详见 [客服配置与知识库](assistant/README.md)。仅需购物功能时，可在 PowerShell 使用 `.\shop.ps1 start`。
 
-1. 打开微信开发者工具，导入仓库中的 **ecommerce-mini-program/dist/build/mp-weixin** 目录。
-2. 本地模拟器可使用游客模式，在开发者工具的本地设置里临时关闭合法域名校验。
-3. 打开「商店」，核对商品是否与网页后台一致。首次初始化的示例商品见 [sql/data.sql](sql/data.sql)。
+## 第一笔订单
 
-如需真机调试，请先阅读[小程序网络配置](ecommerce-mini-program/README.md)。手机上的 127.0.0.1 指向手机自身。
-
-## 完成第一笔订单
-
-| 步骤 | 在哪里操作 | 操作与预期结果 |
+| 步骤 | 操作 | 预期结果 |
 | --- | --- | --- |
-| 1 | 网页后台 | 用本地演示账号 `admin`、密码 `123456` 登录。确认有已上架、库存大于零的商品。空库先建分类，再新增商品。 |
-| 2 | 小程序 → 我的 | 注册普通买家账号，添加一条演示收货地址。请使用虚构信息。 |
-| 3 | 小程序 → 商店 | 打开商品详情，选择数量并加入购物车。也可点「立即购买」跳过购物车。 |
-| 4 | 小程序 → 购物车 | 勾选商品，点击「去结算」，核对地址和金额并提交。此时订单为「待支付」。 |
-| 5 | 小程序 → 订单详情 | 点击「模拟付款」，确认后状态变为「待发货」。 |
-| 6 | 网页后台 → 经营概览 | 刷新后点击「待发货」，按订单号找到这笔订单，核对明细并确认发货。 |
-| 7 | 网页后台 → 订单处理 | 在「已发货」中模拟买家签收，由管理员完成订单。小程序重新进入订单页查看结果。 |
+| 1 | 商家在「商品管理」查看上架商品。空库先新增分类，再新增有库存的商品 | 小程序能搜索到该商品 |
+| 2 | 买家在「我的」注册账号，添加演示收货地址 | 结算时可以选择该地址 |
+| 3 | 加入购物车、勾选商品、核对金额并提交 | 生成待支付订单，已结算条目从购物车移除 |
+| 4 | 买家点击「模拟付款」 | 订单变为待发货，不会真实扣款 |
+| 5 | 商家刷新经营概览，进入「待发货」，核对订单号与收货信息后发货 | 买家在订单页看到已发货 |
+| 6 | 模拟买家签收后，商家在后台完成订单 | 双方都能查看已完成订单 |
 
-再下一笔订单，试试在付款前取消。取消后可以在后台查看库存回补情况。**概览中的订单金额包含待支付订单，排除已取消订单**，因此会与实际收款金额不同。
+再试一次「立即购买」，这次在付款前取消。比较前后库存，并确认购物车里其他商品没有变化。若提交超时，先查看订单列表，避免重复购买。
 
-## 系统架构
+**统计口径**　经营概览的订单金额包含待支付订单，排除已取消订单。它与实际收款金额可能不同。
+
+## 架构与源码
 
 ```mermaid
 flowchart LR
-  Web[Vue 3 商家后台] --> Gateway[网关 8080]
-  Mini[uni-app 微信小程序] --> Gateway
-  Gateway --> User[用户服务 8081]
-  Gateway --> Product[商品服务 8082]
-  Gateway --> Order[订单服务 8083]
-  Gateway --> Agent[可选 AI 客服 8000]
-  Order -->|校验收货地址| User
-  Order -->|扣减与回补库存| Product
-  Order --> MQ[RabbitMQ]
-  MQ -->|超时取消| Order
-  User --> DB[(MySQL)]
-  Product --> DB
-  Order --> DB
-  User --> Cache[(Redis)]
-  Product --> Cache
-  Agent --> Search[(Redis Stack)]
+    Web[Vue 商家后台] --> Gateway[Gateway 8080]
+    Mini[微信小程序] --> Gateway
+    Gateway --> User[用户 8081]
+    Gateway --> Product[商品 8082]
+    Gateway --> Order[订单 8083]
+    Gateway --> AI[可选客服 18000]
+    Order -->|校验收货地址| User
+    Order -->|扣减与回补库存| Product
+    Order -->|发布延迟消息| MQ[RabbitMQ]
+    MQ -->|到期检查| Order
+    User --> SQL[(MySQL)]
+    Product --> SQL
+    Order --> SQL
+    User --> Redis[(Redis)]
+    Product --> Redis
+    AI --> Search[(Redis Stack)]
 ```
 
-后端采用 Java 17、Spring Boot 2.7、Spring Cloud Alibaba、OpenFeign 和 MyBatis-Plus。Nacos 负责服务注册与发现。两个客户端统一通过网关访问业务接口。
+### 从下单接口读起
 
-### 一笔订单如何处理
+1. **鉴权**　[网关过滤器](backend/shop-gateway/src/main/java/com/ecommerce/filter/AuthGlobalFilter.java) 清除客户端自报的身份头，向用户服务校验令牌。普通买家只能查看自己的订单，发货、完成和经营统计需要管理员权限。
+2. **结算**　[Checkout](backend/shop-order/src/main/java/com/ecommerce/service/impl/Checkout.java) 按用户和请求号锁定结算记录。重试同一请求可以取回已有结果。购物车结算会锁定已勾选条目，立即购买则直接传商品和数量。
+3. **库存**　[Inventory](backend/shop-product/src/main/java/com/ecommerce/service/impl/Inventory.java) 在事务内锁定商品行，检查库存和操作流水。相同操作重试时复用原记录，订单保存商品、价格与收货地址快照。
+4. **状态与补偿**　[订单服务](backend/shop-order/src/main/java/com/ecommerce/service/impl/OrderServiceImpl.java) 按原状态更新订单，防止付款与取消同时生效。取消提交后执行回补，失败时由[补偿服务](backend/shop-order/src/main/java/com/ecommerce/service/StockCompensationService.java)自动重试，最多 10 次。超时处理同时使用消息队列和定时扫描。
+5. **查询**　[OrderQueries](backend/shop-order/src/main/java/com/ecommerce/service/impl/OrderQueries.java) 批量查询订单明细，按状态聚合经营数据，补齐近 30 天的趋势。
 
-- **身份与权限**。网关校验 JWT 和 Redis 登录态。普通买家只能查看自己的订单，发货、完成订单和经营统计由管理员操作。
-- **提交与重试**。小程序提交收货地址和请求号 `requestId`。同一用户重试相同请求时，订单服务复用已有结果。立即购买额外传商品和数量，购物车结算读取已勾选的条目。
-- **库存与快照**。商品服务在数据库事务中锁定商品行，校验库存并扣减。订单保存商品、价格与地址快照。库存操作使用 `operationId` 去重。
-- **取消与补偿**。待支付订单可由买家或管理员取消。RabbitMQ 延迟消息和定时扫描处理超时订单。取消提交后回补库存，失败任务写入补偿表并重试。
-
-详见[微服务说明](shop-parent/README.md)和[订单一致性与补偿边界](docs/correctness-2026-11-04.md)。
-
-## 常见问题
-
-| 现象 | 优先检查 |
+| 目录 | 内容 |
 | --- | --- |
-| Docker 连接失败 | 启动 Docker Desktop，等待引擎就绪后运行 `docker ps`。 |
-| 启动脚本找不到 Nacos | 在当前 Git Bash 执行 `ls "$NACOS_HOME/target/nacos-server.jar"`，确认目录层级正确。 |
-| 后台无法登录或接口报错 | 检查 [Nacos](http://localhost:8848/nacos) 中的服务注册情况和 `logs/`。买家账号请在小程序使用。 |
-| 小程序没有商品 | 先检查网关分类接口，再核对 [api.js](ecommerce-mini-program/src/api.js) 中的地址、模拟器域名设置及商品上架状态。 |
-| 提交订单时网络超时 | 先查看订单列表，确认订单是否已生成，避免重复购买。 |
-| 客服无法连接 | 检查独立的 Python 服务和 Redis Stack。普通购物流程可以继续使用。 |
+| [backend](backend/) | Java 聚合工程，包含公共契约、网关、用户、商品和订单模块 |
+| [shop-web](shop-web/) · [ecommerce-mini-program](ecommerce-mini-program/) | 商家后台和买家小程序 |
+| [assistant](assistant/) | FastAPI 客服、会话归档、知识库、混合检索和工具管理 |
+| [infra](infra/) | [Docker Compose](infra/compose.yaml)、[建表脚本](infra/sql/schema.sql)、[演示数据](infra/sql/data.sql)和历史迁移 |
+| [tools](tools/) | 本地启动、自动化验收与性能测试 |
 
-## 开发与测试
+启动后可查阅 [用户与地址 API](http://127.0.0.1:8081/doc.html)、[商品与库存 API](http://127.0.0.1:8082/doc.html)、[购物车与订单 API](http://127.0.0.1:8083/doc.html)。客户端统一访问网关。
 
-```bash
-# 只启动基础设施和 Java 微服务
-bash start-all.sh micro
+## 测试与性能
 
-# 分别在独立终端启动需要开发的客户端
-npm --prefix shop-web run dev
-npm --prefix ecommerce-mini-program run dev:mp-weixin
-```
+### 常用命令
 
-小程序开发模式导入 `ecommerce-mini-program/dist/dev/mp-weixin`。已通过 `all` 启动网页后台时，无需再运行网页开发命令。
+在项目根目录的 PowerShell 中执行。启动和验收命令会占用同一组端口，切换前请先停止上一次运行。
 
-```bash
-# 后端测试、前端回归和两端构建
-bash ./mvnw -f shop-parent/pom.xml test
-node --test scripts/frontend-regression.cjs
-npm --prefix shop-web run build
-npm --prefix ecommerce-mini-program run build:mp-weixin
+| 命令 | 作用 |
+| --- | --- |
+| `.\shop.ps1 start` | 以低内存配置启动 Java 服务和网页后台 |
+| `.\shop.ps1 start -Ai` | 额外准备 Python 虚拟环境并启动客服 |
+| `.\shop.ps1 start -Nacos` | 使用已运行的 Nacos，按需设置 `NACOS_ADDR` 和 `NACOS_NAMESPACE` |
+| `.\shop.ps1 verify -Ai` | 构建后运行[网关验收](tools/verify.py)，包含客服回退流程，禁用付费模型调用 |
+| `.\shop.ps1 bench` | 在本机测量延迟、工作集和吞吐量，添加 `-Standard` 可切换标准 JVM 配置 |
+| `.\shop.ps1 stop` | 停止 Docker 中间件。命令行启动的应用请先在原窗口按 Ctrl+C 退出 |
 
-# 结束演示，以下两条按需选择其一
-bash stop-all.sh
-bash stop-all.sh --with-docker
-```
+只跑单项测试可使用 `.\backend\mvnw.cmd -f backend/pom.xml test` 或 `node --test tools/frontend-regression.cjs`。完整验收会写入演示账号和订单，请使用独立测试库。
 
-第一条停止应用并保留中间件，第二条同时停止中间件。前端回归覆盖金额计算、结算重试、直购参数、订单状态、分类与登录失效。完整验收还需连接真实微服务，在微信开发者工具中执行上面的订单流程。
+### 本地验证记录
 
-### 可选 AI 客服
+54 个 Java 用例、7 个前端回归用例和客服离线测试通过。独立 Docker 环境中已通过真实网关验证下单重试、权限隔离、付款、发货、完成、两种取消方式和库存回补。客服验证使用回退回复。微信真机、外部 Nacos 和付费模型尚未验收。
 
-按 [Python 服务说明](ecommerce-agent-python/README.md) 准备 Python 3.12、Redis Stack 和模型配置。业务 Redis 默认使用 6379，AI 检索使用 6380。模型请求可能产生费用，密钥请仅放在本地环境配置中。
+| 同机演示数据 | 旧版 | 新版标准 | 新版低内存 |
+| --- | ---: | ---: | ---: |
+| 订单统计中位延迟 | 17.94 ms | 12.27 ms | 11.01 ms |
+| 商品分页中位延迟 | 9.36 ms | 9.60 ms | 9.41 ms |
+| 商品分页吞吐量，4 个客户端 | 405.8 次/秒 | 389.0 次/秒 | 552.4 次/秒 |
+| 四个 Java 进程工作集合计 | 930.5 MiB | 874.6 MiB | 681.7 MiB |
 
-### 常用链接
+低内存配置调整了 JVM 参数。工作集为单次采样，不包含 Docker 和 Python。短时商品查询结果不能推算下单吞吐量。详见[测试方法与完整结果](tools/RESULTS.md)。
 
-- 接口文档 · [用户与地址](http://localhost:8081/doc.html) / [商品与分类](http://localhost:8082/doc.html) / [购物车与订单](http://localhost:8083/doc.html) / [AI 客服](http://localhost:8000/docs)
-- 本地管理 · [Nacos](http://localhost:8848/nacos) / [RabbitMQ](http://localhost:15672)
-- 源码入口 · [微服务](shop-parent/) / [网页后台](shop-web/src/) / [小程序页面](ecommerce-mini-program/src/pages/) / [数据库脚本](sql/) / [历史单体](src/README.md)
+## 排查问题
 
-> 演示账号、Compose 密码和启动脚本注入的开发密钥仅供本地使用。部署前请更换凭证，确保服务间的 `JWT_SECRET` 和 `INTERNAL_TOKEN` 配置一致，并为小程序配置正式 AppID、HTTPS 与合法域名。
+- **后台打不开**　检查 `docker ps` 与 `.run/` 下对应服务的日志。默认使用独立 Compose 项目 `shop-rebuild`。MySQL、业务 Redis、RabbitMQ、RabbitMQ 管理页面和 Redis Stack 分别使用本机端口 13306、16379、15673、25673、16380。
+- **小程序导入目录不存在**　执行 `npm --prefix ecommerce-mini-program ci`，再执行 `npm --prefix ecommerce-mini-program run build:mp-weixin`。手机的 127.0.0.1 指向手机自身，真机需配置可访问的 HTTPS 网关、合法域名和 AppID。详见[小程序说明](ecommerce-mini-program/README.md)。
+- **重启后要求重新登录**　启动器默认生成临时 JWT 密钥和内部令牌。正式部署时请统一配置 `JWT_SECRET` 与 `INTERNAL_TOKEN`，更换演示凭证并限制内部端口访问。
+- **找不到旧订单**　新环境使用独立数据卷，旧库不会自动迁移。先单独备份数据库，在副本上核对[角色与补偿表迁移](infra/sql/migration_2026_09.sql)和[结算及库存流水迁移](infra/sql/migration_2026_11.sql)。不要向现有业务库重复导入演示数据。

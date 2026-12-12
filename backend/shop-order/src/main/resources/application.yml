@@ -1,0 +1,73 @@
+server:
+  tomcat:
+    threads:
+      min-spare: 2
+      max: 48
+  port: 8083
+
+spring:
+  jmx:
+    enabled: false
+  application:
+    name: shop-order
+  datasource:
+    hikari:
+      minimum-idle: 1
+      maximum-pool-size: 8
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DB:ecommerce}?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:root123456}
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: GMT+8
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
+    listener:
+      simple:
+        acknowledge-mode: auto
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1000ms
+          multiplier: 2
+  cloud:
+    nacos:
+      discovery:
+        server-addr: ${NACOS_ADDR:localhost:8848}
+        namespace: ${NACOS_NAMESPACE:}
+      username: ${NACOS_USER:nacos}
+      password: ${NACOS_PASSWORD:nacos}
+ecommerce:
+  jwt:
+    secret: ${JWT_SECRET:}
+    expire-seconds: 86400
+  internal:
+    token: ${INTERNAL_TOKEN:}
+  order:
+    expire-minutes: 30
+feign:
+  client:
+    config:
+      default:
+        connect-timeout: 5000
+        read-timeout: 10000
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
+
+knife4j:
+  enable: true
+
+springdoc:
+  packages-to-scan: com.ecommerce.controller
+
+logging:
+  level:
+    com.ecommerce: info
