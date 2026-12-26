@@ -27,9 +27,9 @@ async function logout() {
     >
     <view class="warn" v-if="error">{{ error }}</view>
     <view class="card"
-      ><view class="row" @tap="tab('orders')">我的订单 <text>查看进度 →</text></view>
-      <view class="row" @tap="go(user ? 'address' : 'login')">收货地址 <text>管理 →</text></view>
-      <view class="row" @tap="go('chat')">智能客服 <text>咨询 →</text></view></view
+      ><view class="row entry" @tap="tab('orders')">我的订单 <text>查看进度 →</text></view>
+      <view class="row entry" @tap="go(user ? 'address' : 'login')">收货地址 <text>管理 →</text></view>
+      <view class="row entry" @tap="go('chat')">智能客服 <text>咨询 →</text></view></view
     >
     <view class="card"
       >第一次使用？<view class="muted"
@@ -39,3 +39,7 @@ async function logout() {
     <button v-if="user" @tap="run(logout)">退出登录</button></view
   >
 </template>
+<style>
+.entry { min-height: 44px; margin: 0; border-bottom: 1px solid #edf0ed; }
+.entry:last-child { border-bottom: none; }
+</style>

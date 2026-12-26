@@ -2,6 +2,7 @@
 import { ref, computed } from 'vue'
 import { api, flatten, money, statuses } from './api'
 import Support from './Support.vue'
+import MoreActions from './MoreActions.vue'
 const tabs = ['经营概览', '订单处理', '商品管理', '商品分类', '智能客服']
 const hints = [
   '先建分类、上架商品，再用小程序下单。付款后回到这里发货。',
@@ -268,7 +269,7 @@ if (logged.value) run(load)
                     {{ r.status ? (tab === 2 ? '已上架' : '启用') : tab === 2 ? '已下架' : '停用' }}
                   </td>
                   <td>
-                    <button @click="edit(r)">编辑</button
+                    <div class="row-actions"><button @click="edit(r)">编辑</button
                     ><button
                       v-if="tab === 2"
                       @click="
@@ -280,10 +281,10 @@ if (logged.value) run(load)
                         )
                       "
                     >
-                      {{ r.status ? '下架' : '上架' }}</button
-                    ><button
-                      class="error"
-                      @click="
+                      {{ r.status ? '下架' : '上架' }}</button>
+                    <MoreActions
+                      :name="tab === 2 ? '商品' : '分类'"
+                      @remove="
                         change(
                           (tab === 2 ? 'product/' : 'category/') + r.id,
                           'DELETE',
@@ -291,9 +292,8 @@ if (logged.value) run(load)
                           '确认删除 ' + r.name + '？',
                         )
                       "
-                    >
-                      删除
-                    </button>
+                    />
+                    </div>
                   </td></template
                 >
               </tr>

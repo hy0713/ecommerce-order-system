@@ -267,8 +267,32 @@ th {
 td button,
 .line button {
   border: 0;
-  padding: 6px;
+  min-height: 40px;
+  min-width: 44px;
+  padding: 8px 10px;
   color: #116453;
+}
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+button.more { background: #f1f5f2; color: #466257; }
+button.more:hover, button.more[aria-expanded="true"] { background: #e1efe8; }
+.actions-panel {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px;
+  border: 1px solid #dae3de;
+  border-radius: 12px;
+  box-shadow: 0 6px 24px #072d261c;
+}
+.actions-panel button.error { color: #a43416; padding: 10px 16px; }
+.actions-panel button.error:hover { background: #fff0e5; }
+@media (pointer: coarse) {
+  button, nav button, td button, .line button { min-height: 44px; min-width: 44px; }
 }
 mark {
   background: #def5e7;

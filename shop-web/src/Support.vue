@@ -1,4 +1,5 @@
 <script setup>
+import MoreActions from './MoreActions.vue'
 import { ref } from 'vue'
 import { api } from './api'
 const emit = defineEmits(['expired'])
@@ -109,7 +110,7 @@ refresh()
       <h3>知识库</h3>
       <label>上传文档<input type="file" :disabled="busy" @change="upload" /></label>
       <div class="line" v-for="d in docs">
-        {{ d.title }} · {{ d.status_desc }}<button @click="remove('knowledge', d.id)">删除</button>
+        {{ d.title }} · {{ d.status_desc }}<MoreActions name="文档" @remove="remove('knowledge', d.id)" />
       </div>
       <button v-if="page > 1" @click="run(() => documents(page - 1))">上一页</button
       ><button v-if="total > page * 10" @click="run(() => documents(page + 1))">下一页</button>
@@ -118,7 +119,7 @@ refresh()
       <h3>我的会话</h3>
       <div v-for="s in sessions" class="line">
         <button @click="open(s.id)">{{ s.title }}</button
-        ><button @click="remove('session', s.id)">删除</button>
+        ><MoreActions name="会话" @remove="remove('session', s.id)" />
       </div>
     </section>
   </div>

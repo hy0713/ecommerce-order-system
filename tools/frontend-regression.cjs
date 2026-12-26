@@ -10,6 +10,71 @@ const commerce = source('ecommerce-mini-program/src/commerce.js')
 const web = source('shop-web/src/api.js')
 const id = '990000000000000001'
 const item = { id, productId: '990000000000000002', quantity: 3, selected: 1, productPrice: 0.1 }
+test('连续加减立即更新，串行提交最新数量并等待最后一次写入', async () => {
+  const { adjustQuantity } = await commerce
+  const row = { quantity: 1, stock: 10, productStatus: 1 }
+  const sent = []
+  const requests = []
+  const step = (delta) => adjustQuantity(row, delta, (n) => {
+    sent.push(n)
+    const request = Promise.withResolvers()
+    requests.push(request)
+    return request.promise
+  })
+  const done = step(1)
+  step(1)
+  step(1)
+  assert.equal(row.quantity, 4)
+  assert.deepEqual(sent, [2])
+  requests[0].resolve()
+  await Promise.resolve()
+  assert.equal(row.saving, true)
+  assert.deepEqual(sent, [2, 4])
+  step(-1)
+  requests[1].resolve()
+  await Promise.resolve()
+  assert.deepEqual(sent, [2, 4, 3])
+  requests[2].resolve()
+  await done
+  assert.equal(row.quantity, 3)
+  assert.equal(row.saving, false)
+})
+test('后续写入失败时恢复最后确认值，允许再次调整', async () => {
+  const { adjustQuantity } = await commerce
+  const row = { quantity: 1, stock: 10, productStatus: 1 }
+  const save = async (n) => { if (n === 3) throw Error('库存不足') }
+  const done = adjustQuantity(row, 1, save)
+  adjustQuantity(row, 1, save)
+  await assert.rejects(done, /库存不足/)
+  assert.equal(row.quantity, 2)
+  assert.equal(row.saving, false)
+  await adjustQuantity(row, -1, save)
+  assert.equal(row.quantity, 1)
+})
+test('数量限制、库存骤降和下架商品', async () => {
+  const { adjustQuantity } = await commerce
+  const sent = []
+  const row = { quantity: 999, stock: 1200, productStatus: 1 }
+  const step = (delta) => adjustQuantity(row, delta, (n) => sent.push(n))
+  await step(1)
+  row.stock = 1
+  row.invalid = true
+  await step(-1)
+  assert.equal(row.invalid, false)
+  await step(-1)
+  await step(1)
+  row.stock = 10
+  row.productStatus = 0
+  await step(1)
+  assert.deepEqual(sent, [1])
+})
+test('手机号兼容空格、横线、全角和 +86，不截取错误号码', async () => {
+  const { normalizePhone } = await commerce
+  for (const value of ['13812345678', '138 1234 5678', '+86 138-1234-5678', '＋８６　１３８１２３４５６７８'])
+    assert.equal(normalizePhone(value), '13812345678')
+  for (const value of ['+1 13812345678', '138123456789', '张三13812345678'])
+    assert.notEqual(normalizePhone(value), '13812345678')
+})
 test('只汇总已选择商品，按分计算', async () => {
   const { selected, total } = await commerce
   assert.equal(total(selected([item, { ...item, selected: 0 }])), '¥0.30')

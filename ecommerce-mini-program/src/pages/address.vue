@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import { request, useTask, confirmAction } from '../api'
+import { normalizePhone } from '../commerce'
 const list = ref([]),
   form = ref(null),
   { busy, error, run } = useTask()
@@ -16,13 +17,14 @@ function edit(i) {
     : { receiverName: '', receiverPhone: '', address: '', isDefault: list.value.length ? 0 : 1 }
 }
 async function save() {
-  const { id, receiverName, receiverPhone, address, isDefault } = form.value
-  if (!receiverName.trim() || !address.trim() || !/^1[3-9][0-9]{9}$/.test(receiverPhone))
-    throw Error('请补全姓名、11 位手机号和详细地址')
+  const { id, receiverName, address, isDefault } = form.value
+  const receiverPhone = normalizePhone(form.value.receiverPhone)
+  if (!receiverName.trim() || !address.trim()) throw Error('请填写收货人和详细地址')
+  if (!/^1[3-9][0-9]{9}$/.test(receiverPhone)) throw Error('请核对 11 位手机号码')
   await request(path + (id ? '/' + id : ''), id ? 'PUT' : 'POST', {
-    receiverName,
+    receiverName: receiverName.trim(),
     receiverPhone,
-    address,
+    address: address.trim(),
     isDefault,
   })
   form.value = null
@@ -41,10 +43,10 @@ function change(id, del) {
     <view v-if="error" class="warn">{{ error }}</view>
     <view v-if="form" class="card">
       收货人<input maxlength="32" v-model="form.receiverName" placeholder="真实姓名" /> 联系电话<input
-        type="number"
-        maxlength="11"
+        type="text"
+        maxlength="48"
         v-model="form.receiverPhone"
-        placeholder="11 位手机号码"
+        placeholder="手机号，可粘贴带 +86 的号码"
       />
       详细地址<input maxlength="255" v-model="form.address" placeholder="省、市、区、街道、门牌号" />
       <view class="row"

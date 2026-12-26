@@ -1,3 +1,35 @@
+export function normalizePhone(value) {
+  return String(value ?? '')
+    .replace(/[０-９＋－]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[\s-]/g, '')
+    .replace(/^\+86/, '')
+}
+
+// 每行只允许一个写请求在途，期间的点击直接更新目标数量。
+export async function adjustQuantity(item, delta, save) {
+  const limit = Math.min(999, item.stock)
+  if (item.productStatus !== 1 || limit < 1) return
+  const next = Math.min(limit, Math.max(1, item.quantity + delta))
+  if (next === item.quantity) return
+  let confirmed = item.quantity
+  item.quantity = next
+  if (item.saving) return
+  item.saving = true
+  try {
+    while (confirmed !== item.quantity) {
+      const target = item.quantity
+      await save(target)
+      confirmed = target
+      item.invalid = false
+    }
+  } catch (err) {
+    item.quantity = confirmed
+    throw err
+  } finally {
+    item.saving = false
+  }
+}
+
 export const money = (value) => '¥' + Number(value).toFixed(2)
 export const total = (items) =>
   money(items.reduce((sum, i) => sum + Math.round(i.productPrice * 100) * i.quantity, 0) / 100)
