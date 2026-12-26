@@ -28,4 +28,29 @@
         FOR UPDATE
     </select>
 
+    <select id="hasUnpaidOrder" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM order_detail d
+            JOIN order_master o ON o.order_no = d.order_no
+            WHERE d.product_id = #{id} AND o.order_status = 0
+        )
+    </select>
+
+    <!-- 扣减先于订单提交，回补晚于取消提交。用 Checkout 和补偿服务的操作号关联这两个窗口。 -->
+    <select id="hasUnsettledDeduction" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM stock_operation s
+            LEFT JOIN order_master o ON o.order_no = SUBSTRING(s.operation_id, 8, LOCATE(':', s.operation_id, 8) - 8)
+            WHERE s.product_id = #{id} AND s.operation_type = 'DEDUCT'
+              AND s.operation_id LIKE 'DEDUCT:%'
+              AND (o.order_no IS NULL OR o.order_status IN (0, 4))
+              AND NOT EXISTS (
+                  SELECT 1 FROM stock_operation r
+                  WHERE r.operation_id IN (CONCAT('CREATE_FAIL:', SUBSTRING(s.operation_id, 8)),
+                                           CONCAT('ORDER_CANCEL:', SUBSTRING(s.operation_id, 8)))
+                    AND r.operation_type = 'RESTORE'
+              )
+        )
+    </select>
+
 </mapper>

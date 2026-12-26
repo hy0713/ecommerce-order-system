@@ -139,13 +139,18 @@ public class ProductServiceImpl implements ProductService {
     }
 
     private void save(ProductInfo row) {
-        if (products.updateById(row)!=1) throw new BusinessException(STOCK_CONFLICT);
+        if (products.updateById(row)!=1) throw editConflict();
         invalidate(row.getId());
+    }
+
+    private BusinessException editConflict() {
+        return new BusinessException(STOCK_CONFLICT, "商品信息或库存已变化，请刷新商品列表后重新编辑");
     }
 
     @Transactional
     public void update(Long id, ProductDTO input) {
         var row = require(id);
+        if (input.getVersion() == null || !input.getVersion().equals(row.getVersion())) throw editConflict();
         fill(row, input);
         save(row);
     }
@@ -160,6 +165,9 @@ public class ProductServiceImpl implements ProductService {
 
     @Transactional
     public void delete(Long id) {
+        if (products.selectByIdForUpdate(id) == null) throw new BusinessException(PRODUCT_NOT_FOUND);
+        if (products.hasUnpaidOrder(id)) throw new BusinessException(PRODUCT_AWAITING_PAYMENT);
+        if (products.hasUnsettledDeduction(id)) throw new BusinessException(PRODUCT_STOCK_PENDING);
         if (products.deleteById(id)!=1) throw new BusinessException(PRODUCT_NOT_FOUND);
         invalidate(id);
     }

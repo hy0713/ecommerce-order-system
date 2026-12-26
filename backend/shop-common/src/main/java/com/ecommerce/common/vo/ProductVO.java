@@ -23,6 +23,8 @@ public class ProductVO implements Serializable {
 
     private Integer stock;
 
+    private Integer version;
+
     private String description;
 
     private String icon;

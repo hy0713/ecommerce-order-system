@@ -27,6 +27,8 @@ public enum ResultCode {
     STOCK_NOT_ENOUGH(3003, "库存不足"),
     CATEGORY_NOT_FOUND(3004, "商品分类不存在"),
     STOCK_CONFLICT(3005, "库存扣减冲突，请重试"),
+    PRODUCT_AWAITING_PAYMENT(3006, "该商品还有待付款订单，暂时无法删除。可先下架，待订单付款或取消后再删除。"),
+    PRODUCT_STOCK_PENDING(3007, "该商品仍有未完成的扣库存或回补操作，暂时无法删除。"),
 
     /* ---------- 购物车模块 4xxx ---------- */
     CART_EMPTY(4001, "购物车中没有选中的商品"),

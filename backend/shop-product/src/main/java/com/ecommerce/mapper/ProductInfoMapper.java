@@ -12,4 +12,8 @@ public interface ProductInfoMapper extends BaseMapper<ProductInfo> {
     int restoreStock(@Param("productId") Long productId, @Param("quantity") Integer quantity);
 
     ProductInfo selectByIdForUpdate(@Param("id") Long id);
+
+    boolean hasUnpaidOrder(@Param("id") Long id);
+
+    boolean hasUnsettledDeduction(@Param("id") Long id);
 }

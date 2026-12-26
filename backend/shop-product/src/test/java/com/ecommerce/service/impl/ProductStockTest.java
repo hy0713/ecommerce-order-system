@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.OptimisticLockerInnerInterceptor;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.ecommerce.product.entity.ProductInfo;
+import com.ecommerce.product.entity.ProductCategory;
+import com.ecommerce.product.dto.ProductDTO;
 import com.ecommerce.common.exception.BusinessException;
 import com.ecommerce.common.feign.StockDeductDTO;
 import com.ecommerce.common.feign.StockDeductResult;
@@ -58,6 +60,8 @@ class ProductStockTest {
                 + "price DECIMAL(10,2), stock INT, description VARCHAR(1000), icon VARCHAR(255), status INT,"
                 + "version INT, create_time TIMESTAMP, update_time TIMESTAMP)");
         jdbc.update("INSERT INTO product_info (id, name, price, stock, status, version) VALUES (1,'test',10,5,1,0)");
+        jdbc.execute("CREATE TABLE order_master (order_no VARCHAR(32) PRIMARY KEY, order_status INT NOT NULL)");
+        jdbc.execute("CREATE TABLE order_detail (order_no VARCHAR(32), product_id BIGINT)");
         jdbc.execute("CREATE TABLE stock_operation (operation_id VARCHAR(100) PRIMARY KEY, product_id BIGINT NOT NULL,"
                 + "quantity INT NOT NULL, operation_type VARCHAR(16) NOT NULL, product_name VARCHAR(128), price DECIMAL(10,2))");
         var configuration = new MybatisConfiguration();
@@ -80,7 +84,9 @@ class ProductStockTest {
     }
 
     private ProductService service(DataSourceTransactionManager transactions) {
-        var target = new ProductServiceImpl(mapper, mock(ProductCategoryMapper.class), redis, operations);
+        var categories = mock(ProductCategoryMapper.class);
+        when(categories.selectById(1L)).thenReturn(new ProductCategory());
+        var target = new ProductServiceImpl(mapper, categories, redis, operations);
         var proxy = new ProxyFactory(target);
         proxy.addAdvice(new TransactionInterceptor(transactions, new AnnotationTransactionAttributeSource()));
         return (ProductService) proxy.getProxy();
@@ -133,6 +139,73 @@ class ProductStockTest {
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    void deletionWaitsForEveryUnpaidOrderOfThisProduct() {
+        jdbc.update("INSERT INTO order_master VALUES ('a',0),('b',0),('other',0)");
+        jdbc.update("INSERT INTO order_detail VALUES ('a',1),('b',1),('b',2),('other',2)");
+        assertEquals(3006, assertThrows(BusinessException.class, () -> first.delete(1L)).getCode());
+        verifyNoInteractions(redis);
+        jdbc.update("UPDATE order_master SET order_status=1 WHERE order_no='a'");
+        assertThrows(BusinessException.class, () -> first.delete(1L));
+        assertEquals(5, value("stock"));
+        jdbc.update("UPDATE order_master SET order_status=4 WHERE order_no='b'");
+        first.delete(1L);
+        assertNull(mapper.selectById(1L));
+        assertEquals(4, jdbc.queryForObject("SELECT COUNT(*) FROM order_detail", Integer.class));
+        assertEquals(3001, assertThrows(BusinessException.class, () -> first.delete(1L)).getCode());
+    }
+
+    @Test
+    void deletionCannotSlipBetweenDeductionAndOrderCommitOrCancellationAndRestore() {
+        var debit = request();
+        debit.setOperationId("DEDUCT:123:1");
+        assertTrue(first.deductStock(debit).isSuccess());
+        assertThrows(BusinessException.class, () -> second.delete(1L));
+        jdbc.update("INSERT INTO order_master VALUES ('123',4)");
+        jdbc.update("INSERT INTO order_detail VALUES ('123',1)");
+        assertThrows(BusinessException.class, () -> second.delete(1L));
+        first.restoreStock(restore("ORDER_CANCEL:123:1",1L,1));
+        second.delete(1L);
+        assertNull(mapper.selectById(1L));
+    }
+
+    @Test
+    void paidAndRolledBackPurchasesReleaseDeletionGuard() {
+        var debit = request();
+        debit.setOperationId("DEDUCT:456:1");
+        assertTrue(first.deductStock(debit).isSuccess());
+        jdbc.update("INSERT INTO order_master VALUES ('456',1)");
+        jdbc.update("INSERT INTO order_detail VALUES ('456',1)");
+        debit.setOperationId("DEDUCT:789:1");
+        assertTrue(first.deductStock(debit).isSuccess());
+        first.restoreStock(restore("CREATE_FAIL:789:1",1L,1));
+        second.delete(1L);
+        assertNull(mapper.selectById(1L));
+    }
+
+    @Test
+    void editingAnOldProductFormMustNotUndoAPurchase() {
+        var original = first.detailFresh(1L);
+        var form = new ProductDTO();
+        form.setName("renamed");
+        form.setCategoryId(1L);
+        form.setPrice(original.getPrice());
+        form.setStock(original.getStock());
+        form.setVersion(original.getVersion());
+        assertTrue(second.deductStock(request()).isSuccess());
+        assertThrows(BusinessException.class, () -> first.update(1L, form));
+        form.setVersion(null);
+        assertThrows(BusinessException.class, () -> first.update(1L, form));
+        assertEquals(4, value("stock"));
+        assertEquals("test", first.detailFresh(1L).getName());
+        var refreshed = first.detailFresh(1L);
+        form.setVersion(refreshed.getVersion());
+        form.setStock(refreshed.getStock());
+        first.update(1L, form);
+        assertEquals("renamed", first.detailFresh(1L).getName());
+        assertEquals(4, value("stock"));
     }
 
     @Test

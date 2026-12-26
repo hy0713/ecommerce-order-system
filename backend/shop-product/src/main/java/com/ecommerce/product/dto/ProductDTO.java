@@ -13,6 +13,8 @@ import java.math.BigDecimal;
 @Data
 public class ProductDTO {
 
+    private Integer version;
+
     @NotNull(message = "所属分类不能为空")
     private Long categoryId;
 

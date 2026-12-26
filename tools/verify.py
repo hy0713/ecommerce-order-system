@@ -49,8 +49,10 @@ def verify(ai=False, web_port=None):
     pid = call("product", admin, product)
     assert isinstance(pid, str)
     path = "product/"+pid
+    product["version"] = call(path+"/fresh")["version"]
     call(path, admin, product, "PUT")
     call(path+"/status?status=1", admin, method="PUT")
+    product["version"] = call(path+"/fresh")["version"]
     assert call(path)["stock"] == 10
     assert call("product/page?keyword=demo"+suffix)["records"][0]["id"] == pid
     assert call("product/ids?ids="+pid)[0]["id"] == pid
@@ -67,6 +69,8 @@ def verify(ai=False, web_port=None):
     assert Decimal(str(order["totalAmount"])) == Decimal("24.68")
     assert call("order", buyer, request)["id"] == order["id"]
     assert not call("cart/list", buyer)
+    call(path, admin, method="DELETE", expected=3006)
+    call(path, admin, product, "PUT", expected=3005)
     assert call(path+"/fresh")["stock"] == 8
     order_path = "order/"+order["id"]
     call(order_path, other, expected=403)

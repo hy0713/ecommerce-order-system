@@ -113,7 +113,7 @@ function save() {
     (product ? 'product' : 'category') + (id ? '/' + id : ''),
     id ? 'PUT' : 'POST',
     product
-      ? { name, price, stock, icon, description, status, categoryId }
+      ? { name, price, stock, icon, description, status, categoryId, version: draft.value.version }
       : { name, parentId, sort, status },
   )
 }
