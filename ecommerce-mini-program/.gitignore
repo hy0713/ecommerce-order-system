@@ -3,3 +3,4 @@ dist/
 unpackage/
 .hbuilderx/
 *.log
+/project.config.json

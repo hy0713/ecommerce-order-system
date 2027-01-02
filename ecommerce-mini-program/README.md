@@ -7,3 +7,4 @@
 5. 真机需修改 src/api.js 中的 gateway，保留 /api/ 结尾。手机上的 127.0.0.1 指向手机本身。正式环境请在 src/manifest.json 配置自己的小程序 AppID、HTTPS 地址及合法域名，启用域名校验后重新构建。
 
 接口请求在 src/api.js，结算规则在 src/commerce.js，页面位于 src/pages。客服为可选功能，使用前需启动 Python 服务。
+根目录的微信开发者工具配置可从 `project.config.example.json` 复制为同目录的 `project.config.json`，将 `YOUR_WECHAT_APPID` 换成本人的 AppID。该本地文件已被 Git 忽略。上述 uni-app 构建仍使用 `src/manifest.json`。
